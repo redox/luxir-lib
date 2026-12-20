@@ -1,0 +1,15 @@
+{
+   "docs": [
+      {
+         "id": "b1",
+         "title_t": "Dune",
+         "year_i": 1965
+      },
+      {
+         "id": "b2",
+         "title_t": "Dune Messiah",
+         "year_i": 1969
+      }
+   ],
+   "found": 2
+}

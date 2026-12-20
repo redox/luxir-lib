@@ -1,0 +1,1 @@
+{"query":"title_t:dune AND year_i:[1966 TO 1980] AND NOT title_t:encyclopedia","count_limit":-1,"fields":["id","year_i"],"sort":"year_i asc"}
