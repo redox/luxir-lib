@@ -15,6 +15,16 @@ tools/lx build          # builds inside the upstream dev image (Docker)
 tools/lx test api       # public API tests
 ```
 
+Use it from CMake (vcpkg port in `vcpkg/ports/luxir-lib`, or an installed prefix):
+
+```cmake
+find_package(luxir_lib CONFIG REQUIRED)
+target_link_libraries(app PRIVATE luxir_lib::luxir_lib)
+```
+
+See [examples/basic/main.cpp](examples/basic/main.cpp). More: [architecture](docs/architecture.md),
+[testing](docs/testing.md), [upstream sync](docs/upstream-sync.md), [coverage](sync/coverage.md).
+
 Agents: start with [AGENTS.md](AGENTS.md). Design: [docs/superpowers/specs/2026-12-20-luxir-lib-design.md](docs/superpowers/specs/2026-12-20-luxir-lib-design.md).
 
 Licensed under Apache-2.0; see [NOTICE](NOTICE).

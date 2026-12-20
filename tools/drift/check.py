@@ -280,8 +280,79 @@ def check_own_port(root):
     return probs
 
 
+LX_CALL = re.compile(r"tools/lx ([a-z][a-z-]*)(?: ([a-z][a-z0-9-]*))?")
+MD_LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+
+
+def _case_labels(text, func=None):
+    """Labels of a `case` in tools/lx: the top-level dispatch (2-space indent) or the
+    case inside function `func` (4-space indent)."""
+    if func:
+        m = re.search(rf"^{func}\(\) \{{\n(.*?)^\}}", text, re.M | re.S)
+        body, pat = (m.group(1) if m else ""), r"^    ([a-z][a-z|-]*)\)"
+    else:
+        body, pat = text, r"^  ([a-z][a-z|-]*)\) "
+    return {label for m in re.finditer(pat, body, re.M) for label in m.group(1).split("|")}
+
+
+def agent_docs(root):
+    """Docs agents act on: root guides, skills, top-level docs/ and suite READMEs."""
+    files = [root / n for n in ("AGENTS.md", "CLAUDE.md", "README.md")]
+    files += sorted((root / ".agent/skills").glob("*/SKILL.md"))
+    files += sorted((root / "docs").glob("*.md"))
+    files += sorted((root / "tests").glob("*/README.md")) + sorted((root / "tests").glob("*/*/README.md"))
+    return [f for f in files if f.is_file()]
+
+
+def check_docs(root):
+    """Every `tools/lx <cmd> [<arg>]` in the agent docs names a real command (and, for
+    test/sync/build, a real suite, subcommand or preset); every relative link resolves."""
+    lx = root / "tools/lx"
+    if not lx.exists():
+        return []
+    text = lx.read_text()
+    commands = _case_labels(text)
+    args = {"test": _case_labels(text, "cmd_test"), "sync": _case_labels(text, "cmd_sync"),
+            "build": _case_labels(text, "upstream_preset")}
+    probs = []
+    for doc in agent_docs(root):
+        rel = doc.relative_to(root)
+        body = doc.read_text(errors="replace")
+        for m in LX_CALL.finditer(body):
+            cmd, arg = m.group(1), m.group(2)
+            if cmd not in commands:
+                probs.append(f"{rel}: '{m.group(0)}' is not a tools/lx command")
+            elif arg and cmd in args and arg not in args[cmd]:
+                probs.append(f"{rel}: '{m.group(0)}': '{arg}' is not a tools/lx {cmd} choice")
+        for link in MD_LINK.findall(body):
+            if re.match(r"^[a-z]+:", link) or link.startswith("#"):
+                continue
+            target = re.sub(r"(#.*|:\d+)$", "", link)
+            if not (doc.parent / target).exists():
+                probs.append(f"{rel}: broken link '{link}'")
+    return probs
+
+
+def check_coverage(root):
+    """Tests named in sync/coverage.md exist: `Suite.name` in tests/, `golden/<case>` dirs."""
+    path = root / "sync/coverage.md"
+    if not path.exists():
+        return []
+    text = path.read_text()
+    sources = "".join(p.read_text(errors="replace") for p in (root / "tests").rglob("*.cpp")) \
+        if (root / "tests").exists() else ""
+    probs = []
+    for suite, name in re.findall(r"`([A-Z][A-Za-z0-9]*)\.([A-Za-z0-9_]+)`", text):
+        if not re.search(rf"\bTEST(?:_F|_P)?\s*\(\s*{suite}\s*,\s*{name}\s*\)", sources):
+            probs.append(f"sync/coverage.md: no test {suite}.{name} in tests/")
+    for case in re.findall(r"`golden/([a-z0-9-]+)`", text):
+        if not (root / "tests/golden/cases" / case).is_dir():
+            probs.append(f"sync/coverage.md: no golden case {case} in tests/golden/cases/")
+    return probs
+
+
 CHECKS = [check_pin, check_exclusions, check_patches, check_api_includes, check_ascii, check_deps,
-          check_mirrors, check_flaky, check_ports, check_own_port]
+          check_mirrors, check_flaky, check_ports, check_own_port, check_docs, check_coverage]
 
 
 def check_all(root):

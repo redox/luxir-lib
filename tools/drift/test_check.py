@@ -191,6 +191,66 @@ class CheckTest(unittest.TestCase):
         self._port(deps=("tbb", "zlib"))
         self.assertProblem("port dependencies differ from vcpkg.json")
 
+    FAKE_LX = """#!/usr/bin/env bash
+upstream_preset() {
+  case $1 in
+    dev) echo container-debug ;;
+    asan) echo container-asan ;;
+  esac
+}
+cmd_test() {
+  case $suite in
+    api|golden)
+      run ;;
+    parity)
+      run ;;
+  esac
+}
+cmd_sync() {
+  case $sub in
+    ports) exec ports ;;
+    status|report) exec report ;;
+  esac
+}
+case $cmd in
+  check) cmd_check ;;
+  test) cmd_test "$@" ;;
+  sync) cmd_sync "$@" ;;
+esac
+"""
+
+    def test_agents_md_commands_exist(self):
+        self.t.write("tools/lx", self.FAKE_LX)
+        self.t.write("AGENTS.md", "Run `tools/lx check`, `tools/lx test api`, `tools/lx sync report REF`.\n"
+                                  "See [the env](sync/upstream.env).\n")
+        self.assertEqual(self.t.problems(), [])
+
+    def test_unknown_lx_command_in_docs_fails(self):
+        self.t.write("tools/lx", self.FAKE_LX)
+        self.t.write(".agent/skills/x/SKILL.md", "Run `tools/lx frobnicate`.\n")
+        self.assertProblem("tools/lx frobnicate")
+
+    def test_unknown_test_suite_in_docs_fails(self):
+        self.t.write("tools/lx", self.FAKE_LX)
+        self.t.write("AGENTS.md", "Run `tools/lx test fuzz`.\n")
+        self.assertProblem("tools/lx test fuzz")
+
+    def test_broken_doc_link_fails(self):
+        self.t.write("tools/lx", self.FAKE_LX)
+        self.t.write("docs/testing.md", "See [arch](architecture.md#layers) and [web](https://x.y).\n")
+        self.assertProblem("docs/testing.md: broken link 'architecture.md#layers'")
+
+    def test_coverage_names_existing_tests(self):
+        self.t.write("tests/api/internal/ShimTest.cpp", "TEST(ShimTest, FollowerRefusesToStart) {}\n")
+        self.t.write("tests/golden/cases/basic-match/request.json", "{}\n")
+        self.t.write("sync/coverage.md", "| a | b | exposed | `ShimTest.FollowerRefusesToStart`, `golden/basic-match` |\n")
+        self.assertEqual(self.t.problems(), [])
+
+    def test_coverage_naming_missing_test_fails(self):
+        self.t.write("sync/coverage.md", "| a | b | exposed | `EngineTest.Gone`, `golden/nope` |\n")
+        self.assertProblem("sync/coverage.md: no test EngineTest.Gone")
+        self.assertProblem("sync/coverage.md: no golden case nope")
+
     def test_summary_counts(self):
         s = check.summary(self.t.root)
         self.assertIn("src excluded 1/", s)

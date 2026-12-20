@@ -19,7 +19,8 @@ Usage: tools/lx <command> [args]
 
   check                     drift checks + tooling unit tests (no compiler, seconds)
   status                    pin, image, exclusion counts, configured build dirs
-  build [preset] [-- args]  configure (if needed) and build; preset: dev (default), release, asan
+  build [preset] [-- args]  configure (if needed) and build; preset: dev (default), release, asan,
+                            package (no tests, no jemalloc: what the vcpkg port builds)
   test <suite> [--preset P] [--shard I/N] [-- gtest args]
                             suites: api, golden, examples, parity, install, all
   shell [cmd...]            shell (or command) inside the upstream dev image
