@@ -1,0 +1,156 @@
+# Nightly, and on pull requests labeled full-ci: the sanitizer build with every engine
+# suite, the release build, and the installed package consumed two ways (an install
+# prefix, and the vcpkg port with a binary cache).
+name: full
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  pull_request:
+    types: [labeled, synchronize]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          HAS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: |
+          if [[ $EVENT != pull_request || $HAS_LABEL == true ]]; then echo run=true; else echo run=false; fi >> "$GITHUB_OUTPUT"
+
+  asan:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [api-golden, parity-1, parity-2, parity-3, parity-4]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/setup
+        with:
+          preset: asan
+      - name: tools/lx test (asan)
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          if [[ $SUITE == api-golden ]]; then
+            tools/lx test api --preset asan
+            tools/lx test golden --preset asan
+          else
+            tools/lx test parity --preset asan --shard "${SUITE#parity-}/4"
+          fi
+      - name: Save ccache
+        if: always() && github.event_name == 'schedule' && matrix.suite == 'parity-1'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.setup.outputs.cache-dir }}/ccache
+          key: ccache-asan-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+
+  release:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/setup
+        with:
+          preset: release
+      - run: tools/lx build release
+      - run: tools/lx test api --preset release
+      - run: tools/lx test golden --preset release
+      - name: Save ccache
+        if: always() && github.event_name == 'schedule'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.setup.outputs.cache-dir }}/ccache
+          key: ccache-release-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+
+  install:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/setup
+        with:
+          preset: package
+      - run: tools/lx test install
+      - name: Save ccache
+        if: always() && github.event_name == 'schedule'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.setup.outputs.cache-dir }}/ccache
+          key: ccache-package-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+
+  vcpkg-port:
+    # examples/vcpkg-consumer in vcpkg manifest mode: builds the luxir-lib port and every
+    # dependency with the image's vcpkg and compiler; finished packages are kept in a
+    # files binary cache between runs.
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/setup
+        with:
+          preset: package
+      - name: Restore vcpkg binary cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.setup.outputs.cache-dir }}/vcpkg-bin
+          key: vcpkg-bin-${{ steps.setup.outputs.image-key }}-${{ hashFiles('vcpkg.json', 'vcpkg/ports/**') }}
+          restore-keys: vcpkg-bin-${{ steps.setup.outputs.image-key }}-
+      - name: Build examples/vcpkg-consumer with the vcpkg port
+        run: |
+          mkdir -p "$LUXIR_LIB_CACHE_DIR/vcpkg-bin"
+          # shellcheck disable=SC2016  # the script expands inside the dev image
+          tools/lx shell bash -ec '
+            export VCPKG_BINARY_SOURCES="clear;files,/luxir-lib-cache/vcpkg-bin,readwrite"
+            export LUXIR_LIB_SOURCE_DIR=$PWD
+            cmake -S examples/vcpkg-consumer -B build/vcpkg-consumer -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE=/opt/vcpkg/scripts/buildsystems/vcpkg.cmake \
+              -DVCPKG_TARGET_TRIPLET="$LUXIR_CONTAINER_TRIPLET" \
+              -DVCPKG_HOST_TRIPLET="$LUXIR_CONTAINER_TRIPLET"
+            cmake --build build/vcpkg-consumer
+            build/vcpkg-consumer/consumer | tee /dev/stderr | grep -q "found:"
+          '
+      - name: Save vcpkg binary cache
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.setup.outputs.cache-dir }}/vcpkg-bin
+          key: vcpkg-bin-${{ steps.setup.outputs.image-key }}-${{ hashFiles('vcpkg.json', 'vcpkg/ports/**') }}

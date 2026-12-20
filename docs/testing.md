@@ -46,6 +46,10 @@ should only go down over time.
 
 ## CI
 
-Every pull request runs `check`, `api`, `golden` and `examples`; the nightly (or a
-`full-ci` label) adds `parity` (sharded), `asan` and `install`. The upstream watch opens
-an issue when the pin falls behind. See `.github/workflows/`.
+`ci.yml` runs on every pull request and push to main: `check`, then `api`, `golden`
+and `examples` on the dev preset, and `parity` in two shards. `full.yml` runs nightly
+and on pull requests labeled `full-ci`: the asan build with api, golden and parity
+(four shards), the release build, `install`, and the vcpkg port built in manifest mode
+by `examples/vcpkg-consumer`. `upstream-watch.yml` opens an `upstream drift` issue when
+the pin falls behind. Every job goes through `tools/lx`, so a CI failure reproduces
+locally with the same command; ccache is restored per preset and image key.
