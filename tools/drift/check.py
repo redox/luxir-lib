@@ -229,8 +229,59 @@ def check_flaky(root):
     return probs
 
 
+UPSTREAM_PORTS = "upstream/deps/ports"
+OUR_PORTS = "vcpkg/ports"
+OWN_PORTS = {"luxir-lib"}  # ports luxir-lib authors; every other port is an upstream copy
+
+
+def check_ports(root):
+    """vcpkg/ports/ holds byte-identical copies of upstream's overlay ports (tools/lx sync
+    ports refreshes them) next to luxir-lib's own port, so a vcpkg consumer needs one
+    overlay directory."""
+    probs = []
+    up, ours = root / UPSTREAM_PORTS, root / OUR_PORTS
+    if up.exists():
+        for f in sorted(p for p in up.rglob("*") if p.is_file()):
+            rel = f.relative_to(up)
+            copy = ours / rel
+            if not copy.exists():
+                probs.append(f"{OUR_PORTS}/{rel}: missing copy of {UPSTREAM_PORTS}/{rel} (run tools/lx sync ports)")
+            elif copy.read_bytes() != f.read_bytes():
+                probs.append(f"{OUR_PORTS}/{rel}: differs from upstream (run tools/lx sync ports; never edit copies)")
+    if ours.exists():
+        for d in sorted(p for p in ours.iterdir() if p.is_dir()):
+            if d.name not in OWN_PORTS and not (up / d.name).is_dir():
+                probs.append(f"{OUR_PORTS}/{d.name}: no longer an upstream port (run tools/lx sync ports)")
+    return probs
+
+
+OWN_PORT_MANIFEST = "vcpkg/ports/luxir-lib/vcpkg.json"
+PORT_HOST_TOOLS = {"vcpkg-cmake", "vcpkg-cmake-config"}
+
+
+def _dep_name(d):
+    return d if isinstance(d, str) else d.get("name")
+
+
+def check_own_port(root):
+    """luxir-lib's port carries the upstream version and the root manifest's dependencies."""
+    path = root / OWN_PORT_MANIFEST
+    if not path.exists():
+        return []
+    probs = []
+    port = json.loads(path.read_text())
+    want = read_env(root).get("UPSTREAM_VERSION")
+    if want and port.get("version") != want:
+        probs.append(f"{OWN_PORT_MANIFEST}: port version {port.get('version')} != UPSTREAM_VERSION {want}")
+    manifest = json.loads((root / "vcpkg.json").read_text())
+    port_deps = [d for d in port.get("dependencies", []) if _dep_name(d) not in PORT_HOST_TOOLS]
+    if port_deps != manifest.get("dependencies", []):
+        probs.append(f"{OWN_PORT_MANIFEST}: port dependencies differ from vcpkg.json (keep them identical)")
+    return probs
+
+
 CHECKS = [check_pin, check_exclusions, check_patches, check_api_includes, check_ascii, check_deps,
-          check_mirrors, check_flaky]
+          check_mirrors, check_flaky, check_ports, check_own_port]
 
 
 def check_all(root):

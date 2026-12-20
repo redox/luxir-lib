@@ -25,6 +25,12 @@ include("${LUXIR_LIB_ROOT}/cmake/LuxirUpstream.cmake")
 
 option(LUXIR_LIB_TESTS "Build luxir-lib tests (api, golden, parity, examples)" ON)
 set(gRPC_DIR "${LUXIR_LIB_ROOT}/cmake/stubs/gRPC" CACHE PATH "luxir-lib: gRPC is stubbed, never linked" FORCE)
+if(NOT LUXIR_LIB_TESTS)
+  # No test dependencies are installed (vcpkg `tests` feature off): stub what upstream's
+  # test directories find so configuring succeeds; those targets are never built.
+  set(GTest_DIR "${LUXIR_LIB_ROOT}/cmake/stubs/GTest" CACHE PATH "luxir-lib: GTest stub" FORCE)
+  set(benchmark_DIR "${LUXIR_LIB_ROOT}/cmake/stubs/benchmark" CACHE PATH "luxir-lib: benchmark stub" FORCE)
+endif()
 
 function(_luxir_lib_finish)
   luxir_lib_exclude_upstream_from_all("${CMAKE_SOURCE_DIR}")

@@ -21,7 +21,9 @@ add_library(luxir_lib_engine INTERFACE)
 target_link_libraries(luxir_lib_engine INTERFACE luxir_lib luxir_plugins)
 
 include("${CMAKE_CURRENT_LIST_DIR}/src/CMakeLists.txt")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/LuxirInstall.cmake")
 
 if(LUXIR_LIB_TESTS)
+  include("${CMAKE_CURRENT_LIST_DIR}/examples/CMakeLists.txt")
   include("${CMAKE_CURRENT_LIST_DIR}/tests/CMakeLists.txt")
 endif()

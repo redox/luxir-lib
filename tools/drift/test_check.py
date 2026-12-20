@@ -156,6 +156,41 @@ class CheckTest(unittest.TestCase):
         self.t.write("sync/flaky-tests.txt", "GateTest.latency\n")
         self.assertProblem("has no reason")
 
+    def test_ports_copy_identical(self):
+        self._upstream_commit("deps/ports/faiss/portfile.cmake", "# faiss port\n")
+        self.assertProblem("vcpkg/ports/faiss/portfile.cmake: missing copy")
+        self.t.write("vcpkg/ports/faiss/portfile.cmake", "# faiss port, edited\n")
+        self.assertProblem("vcpkg/ports/faiss/portfile.cmake: differs from upstream")
+        self.t.write("vcpkg/ports/faiss/portfile.cmake", "# faiss port\n")
+        self.assertEqual(self.t.problems(), [])
+
+    def test_stale_port_copy_fails(self):
+        self.t.write("vcpkg/ports/gone/portfile.cmake", "# removed upstream\n")
+        self.assertProblem("vcpkg/ports/gone: no longer an upstream port")
+
+    def test_own_port_is_not_a_copy(self):
+        self.t.write("vcpkg/ports/luxir-lib/portfile.cmake", "# ours\n")
+        self.assertEqual(self.t.problems(), [])
+
+    def _port(self, version="0.2.0", deps=("tbb",)):
+        env = (self.t.root / "sync/upstream.env").read_text()
+        self.t.write("sync/upstream.env", env + "UPSTREAM_VERSION=0.2.0\n")
+        port = {"name": "luxir-lib", "version": version, "dependencies": list(deps) +
+                [{"name": "vcpkg-cmake", "host": True}, {"name": "vcpkg-cmake-config", "host": True}]}
+        self.t.write("vcpkg/ports/luxir-lib/vcpkg.json", json.dumps(port))
+
+    def test_port_matching_manifest_passes(self):
+        self._port()
+        self.assertEqual(self.t.problems(), [])
+
+    def test_port_version_must_track_upstream(self):
+        self._port(version="0.1.0")
+        self.assertProblem("port version 0.1.0 != UPSTREAM_VERSION 0.2.0")
+
+    def test_port_dependencies_must_match_manifest(self):
+        self._port(deps=("tbb", "zlib"))
+        self.assertProblem("port dependencies differ from vcpkg.json")
+
     def test_summary_counts(self):
         s = check.summary(self.t.root)
         self.assertIn("src excluded 1/", s)

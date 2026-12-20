@@ -1,6 +1,6 @@
 {
   "name": "luxir-lib",
-  "version-string": "0.1.0",
+  "version-string": "0.2.0",
   "description": "Luxir search engine as an embeddable C++ library. Derived from upstream/deps/vcpkg.json: same baseline, minus sync/deps-dropped.txt.",
   "builtin-baseline": "a1cae005c39be7b18ba319fced856b68d7276271",
   "dependencies": [

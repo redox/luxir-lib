@@ -77,7 +77,16 @@ upstream_preset() {
     dev) echo container-debug ;;
     release) echo container-release ;;
     asan) echo container-asan ;;
-    *) echo "lx: unknown preset '$1' (dev, release, asan)" >&2; exit 2 ;;
+    package) echo container-debug ;;
+    *) echo "lx: unknown preset '$1' (dev, release, asan, package)" >&2; exit 2 ;;
+  esac
+}
+
+# Extra configure options per preset. package: what the vcpkg port builds (no tests,
+# no jemalloc), so `lx test install` checks the installable package.
+preset_args() {
+  case $1 in
+    package) echo "-DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF" ;;
   esac
 }
 
@@ -86,7 +95,27 @@ configure() {
   local preset=$1; shift
   cmake -S "$ROOT/upstream" --preset "$(upstream_preset "$preset")" -B "$(preset_dir "$preset")" \
     -DCMAKE_PROJECT_INCLUDE="$ROOT/cmake/LuxirLibHook.cmake" \
-    -DLUXIR_CCACHE_RELATIVE_PATHS=OFF "$@"
+    -DLUXIR_CCACHE_RELATIVE_PATHS=OFF $(preset_args "$preset") "$@"
+}
+
+# Build the package preset, install it into a prefix, then build and run
+# examples/vcpkg-consumer against that prefix, as an embedder would.
+test_install() {
+  local dir prefix consumer triplet_dir out
+  dir=$(preset_dir package); prefix="$dir/prefix"; consumer="$dir/consumer"
+  triplet_dir="/opt/vcpkg/installed/${LUXIR_CONTAINER_TRIPLET:?not in the dev image}"
+  cmd_build package
+  rm -rf "$prefix" "$consumer"
+  cmake --install "$dir" --component luxir_lib --prefix "$prefix" >> "$ROOT/build/package.log"
+  echo "lx: installed to build/package/prefix"
+  cmake -S "$ROOT/examples/vcpkg-consumer" -B "$consumer" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+    -DCMAKE_CXX_COMPILER="$(grep -m1 '^CMAKE_CXX_COMPILER:' "$dir/CMakeCache.txt" | cut -d= -f2)" \
+    -DCMAKE_PREFIX_PATH="$prefix;$triplet_dir" >> "$ROOT/build/package.log" 2>&1 \
+    || { tail -40 "$ROOT/build/package.log"; echo "lx: consumer configure failed"; exit 1; }
+  cmake --build "$consumer" >> "$ROOT/build/package.log" 2>&1 \
+    || { grep -n -m 30 -E "error:|undefined reference" "$ROOT/build/package.log"; echo "lx: consumer build failed"; exit 1; }
+  out=$("$consumer/consumer" 2>&1) || { echo "$out" | tail -20; echo "lx: consumer failed"; exit 1; }
+  echo "$out" | grep -E '^found: ' ; echo "lx: test install OK"
 }
 
 cmd_build() {
@@ -132,9 +161,11 @@ cmd_test() {
         export GTEST_SHARD_INDEX=$(( ${shard%/*} - 1 )) GTEST_TOTAL_SHARDS=${shard#*/}
       fi
       "$dir/bin/luxir_lib_${suite}_tests" "${GTEST_BRIEF[@]}" ${extra[@]+"${extra[@]}"} ;;
-    examples|install)
-      cmd_build "$preset" -- --target "luxir_lib_${suite}_tests"
-      ctest --test-dir "$dir" -L "^$suite\$" --output-on-failure ${extra[@]+"${extra[@]}"} ;;
+    examples)
+      cmd_build "$preset" -- --target luxir_lib_examples_tests
+      ctest --test-dir "$dir" -L "^examples\$" --output-on-failure ${extra[@]+"${extra[@]}"} ;;
+    install)
+      test_install ;;
     parity)
       cmd_build "$preset" -- --target luxir_lib_parity_tests
       if [[ -n $shard ]]; then
@@ -148,7 +179,7 @@ cmd_test() {
       fi
       "$dir/bin/luxir_test" "${GTEST_BRIEF[@]}" ${extra[@]+"${extra[@]}"} ;;
     all)
-      for s in api golden examples parity; do
+      for s in api golden examples parity install; do
         echo "== $s"; LUXIR_LIB_IN_IMAGE=1 "$ROOT/tools/lx" test "$s" --preset "$preset"
       done ;;
     *) echo "lx: unknown suite '$suite'"; exit 2 ;;
@@ -156,8 +187,14 @@ cmd_test() {
 }
 
 cmd_check() {
-  python3 -m unittest discover -q -s tools/drift 2>&1 | tail -3
-  if [[ -d tools/sync ]]; then python3 -m unittest discover -q -s tools/sync 2>&1 | tail -3; fi
+  local d out
+  for d in tools/drift tools/sync; do
+    compgen -G "$d/test_*.py" >/dev/null || continue
+    if ! out=$(python3 -m unittest discover -q -s "$d" 2>&1); then
+      echo "$out"; echo "lx: $d unit tests failed"; exit 1
+    fi
+    echo "$d: $(echo "$out" | grep -E '^Ran ' || true) OK"
+  done
   python3 tools/drift/check.py
 }
 
@@ -171,7 +208,8 @@ cmd_status() {
 cmd_sync() {
   local sub=${1:-}; shift || true
   case $sub in
-    status|report|bump|ports) exec python3 tools/sync/sync.py "$sub" "$@" ;;
+    ports) exec python3 tools/sync/ports.py "$@" ;;
+    status|report|bump) exec python3 tools/sync/sync.py "$sub" "$@" ;;
     *) usage; exit 2 ;;
   esac
 }
