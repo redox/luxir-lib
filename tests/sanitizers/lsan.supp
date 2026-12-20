@@ -1,0 +1,7 @@
+# LeakSanitizer suppressions for tests. Keep each entry to one third-party frame and say why.
+#
+# libgomp allocates per-thread ICVs when upstream's ArenaThreadNamer calls
+# omp_set_num_threads on TBB worker entry (upstream/src/luxir/server/LuxirNode.cpp);
+# libgomp never frees them when a TBB worker thread exits. Tests that open and close
+# many engines see one such block per exited worker.
+leak:gomp_new_icv

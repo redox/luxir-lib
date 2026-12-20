@@ -9,6 +9,8 @@ cd "$ROOT"
 . "$ROOT/sync/upstream.env"
 
 GTEST_BRIEF=(--gtest_brief=1 --gtest_print_time=0)
+# Same suppressions ctest applies (tests/CMakeLists.txt); a no-op outside sanitizer builds.
+export LSAN_OPTIONS=${LSAN_OPTIONS:-suppressions=$ROOT/tests/sanitizers/lsan.supp}
 CONTAINER_ROOT=/workspace/luxir-lib
 
 usage() {
@@ -58,6 +60,11 @@ run_in_image() {
     --env CCACHE_DIR=/luxir-lib-cache/ccache
     --env LUXIR_CACHE_DIR=/luxir-lib-cache
     --env LUXIR_LIB_IN_IMAGE=1)
+  # Test knobs pass through (e.g. LUXIR_LIB_GOLDEN_UPDATE=1); paths are the caller's to make image-relative.
+  local var
+  for var in LUXIR_LIB_GOLDEN_UPDATE LUXIR_LIB_GOLDEN_DIR GTEST_FILTER; do
+    [[ -n ${!var:-} ]] && opts+=(--env "$var=${!var}")
+  done
   [[ -t 0 && -t 1 ]] && opts+=(-t)
   exec "$engine" run "${opts[@]}" "$(image_ref)" "$@"
 }
@@ -118,11 +125,18 @@ cmd_test() {
   in_image || run_in_image tools/lx test "$suite" --preset "$preset" ${shard:+--shard "$shard"} -- "${extra[@]}"
   local dir; dir=$(preset_dir "$preset")
   case $suite in
-    api|golden|examples|install)
-      cmd_build "$preset" -- --target "luxir_lib_$suite" >/dev/null || cmd_build "$preset" -- --target "luxir_lib_$suite"
+    api|golden)
+      # gtest binaries run directly, so `-- --gtest_filter=...` reaches gtest.
+      cmd_build "$preset" -- --target "luxir_lib_${suite}_tests"
+      if [[ -n $shard ]]; then
+        export GTEST_SHARD_INDEX=$(( ${shard%/*} - 1 )) GTEST_TOTAL_SHARDS=${shard#*/}
+      fi
+      "$dir/bin/luxir_lib_${suite}_tests" "${GTEST_BRIEF[@]}" ${extra[@]+"${extra[@]}"} ;;
+    examples|install)
+      cmd_build "$preset" -- --target "luxir_lib_${suite}_tests"
       ctest --test-dir "$dir" -L "^$suite\$" --output-on-failure ${extra[@]+"${extra[@]}"} ;;
     parity)
-      cmd_build "$preset" -- --target luxir_lib_parity_tests >/dev/null || cmd_build "$preset" -- --target luxir_lib_parity_tests
+      cmd_build "$preset" -- --target luxir_lib_parity_tests
       if [[ -n $shard ]]; then
         export GTEST_SHARD_INDEX=$(( ${shard%/*} - 1 )) GTEST_TOTAL_SHARDS=${shard#*/}
       fi
