@@ -351,8 +351,18 @@ def check_coverage(root):
     return probs
 
 
+def check_workflows(root):
+    """Workflows default to `shell: bash`, which GitHub runs with -eo pipefail: without it
+    `tools/lx check | tee log` passes whatever lx check returns."""
+    probs = []
+    for wf in sorted((root / ".github/workflows").glob("*.yml")):
+        if not re.search(r"^defaults:\n  run:\n    shell: bash\s*$", wf.read_text(), re.M):
+            probs.append(f"{wf.relative_to(root)}: no `defaults: run: shell: bash` (pipelines would ignore failures)")
+    return probs
+
+
 CHECKS = [check_pin, check_exclusions, check_patches, check_api_includes, check_ascii, check_deps,
-          check_mirrors, check_flaky, check_ports, check_own_port, check_docs, check_coverage]
+          check_mirrors, check_flaky, check_ports, check_own_port, check_docs, check_coverage, check_workflows]
 
 
 def check_all(root):

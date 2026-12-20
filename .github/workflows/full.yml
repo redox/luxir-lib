@@ -17,6 +17,11 @@ concurrency:
   group: full-${{ github.ref }}
   cancel-in-progress: true
 
+# bash -eo pipefail: a failing command in a pipeline fails the step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   gate:
     runs-on: ubuntu-24.04

@@ -4,7 +4,7 @@ description: >-
   sync/upstream.env and restores the ccache for one preset. Expects a recursive checkout.
 inputs:
   preset:
-    description: tools/lx preset whose ccache to restore (dev, release, asan, package)
+    description: ccache to restore, by tools/lx preset (dev, release, asan, package) or parity
     required: true
 outputs:
   image-key:

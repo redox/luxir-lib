@@ -14,6 +14,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# bash -eo pipefail: a failing command in a pipeline fails the step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   drift:
     runs-on: ubuntu-24.04
@@ -78,10 +83,19 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - uses: ./.github/actions/setup
+      # Its own ccache: the parity target compiles ~380 upstream test files that
+      # build-test never builds, so the dev cache cannot warm it.
+      - id: setup
+        uses: ./.github/actions/setup
         with:
-          preset: dev
+          preset: parity
       - name: tools/lx test parity --shard ${{ matrix.shard }}/2
         env:
           SHARD: ${{ matrix.shard }}
         run: tools/lx test parity --shard "$SHARD/2"
+      - name: Save ccache
+        if: always() && github.event_name == 'push' && matrix.shard == 1
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.setup.outputs.cache-dir }}/ccache
+          key: ccache-parity-${{ steps.setup.outputs.image-key }}-${{ github.sha }}

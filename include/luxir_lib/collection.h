@@ -40,8 +40,9 @@ struct SearchResult {
   std::string json;
 };
 
-// Cheap, copyable handle. Valid while the Engine that made it lives. Thread-safe:
-// any number of threads may update and search one collection concurrently.
+// Cheap, copyable handle. Thread-safe: any number of threads may update and search one
+// collection concurrently. A handle may outlive its Engine: ~Engine waits for calls in
+// flight, and every later call throws Error (UNAVAILABLE, code "engine_closed").
 class Collection {
 public:
   const std::string& name() const noexcept { return name_; }

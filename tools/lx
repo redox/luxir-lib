@@ -152,7 +152,7 @@ cmd_test() {
       *) extra+=("$1"); shift ;;
     esac
   done
-  in_image || run_in_image tools/lx test "$suite" --preset "$preset" ${shard:+--shard "$shard"} -- "${extra[@]}"
+  in_image || run_in_image tools/lx test "$suite" --preset "$preset" ${shard:+--shard "$shard"} -- ${extra[@]+"${extra[@]}"}
   local dir; dir=$(preset_dir "$preset")
   case $suite in
     api|golden)

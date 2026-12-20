@@ -1,5 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
+#include <thread>
+#include <vector>
+
 #include <luxir_lib/luxir_lib.h>
 
 #include "TestDir.h"
@@ -49,6 +54,57 @@ TEST(EngineTest, CollectionsListsCreatedCollections) {
   auto names = engine->collections();
   EXPECT_NE(std::find(names.begin(), names.end(), "alpha"), names.end());
   EXPECT_NE(std::find(names.begin(), names.end(), "beta"), names.end());
+}
+
+TEST(EngineTest, CollectionAfterEngineDestroyedThrowsUnavailable) {
+  auto engine = Engine::open({});
+  auto c = engine->collection("gone");
+  c.update(R"({"docs":[{"id":"g1"}],"commit":{}})");
+  engine.reset();
+  for (auto call : {+[](Collection& h) { h.search(R"({"query":"*:*"})"); },
+                    +[](Collection& h) { h.update(R"({"docs":[{"id":"g2"}]})"); },
+                    +[](Collection& h) { h.commit(); }}) {
+    try {
+      call(c);
+      ADD_FAILURE() << "expected Error after ~Engine";
+    } catch (const Error& e) {
+      EXPECT_EQ(e.kind(), ErrorKind::UNAVAILABLE);
+      EXPECT_EQ(e.code(), "engine_closed");
+    }
+  }
+}
+
+// ~Engine while other threads are inside search and update: it waits for them, and
+// every later call fails cleanly with engine_closed (run under ASan too).
+TEST(EngineTest, DestroyEngineWhileCallsInFlight) {
+  auto engine = Engine::open({});
+  auto c = engine->collection("busy");
+  c.update(R"({"docs":[{"id":"seed","title_t":"busy"}],"commit":{}})");
+  std::atomic<int> running = 0, closed = 0;
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 4; t++) {
+    threads.emplace_back([&, t] {
+      running++;
+      for (int i = 0;; i++) {
+        try {
+          if ((t + i) % 2) {
+            c.search(R"({"query":"title_t:busy","count_limit":-1})");
+          } else {
+            c.update("{\"docs\":[{\"id\":\"d" + std::to_string(t) + "_" + std::to_string(i) + "\"}]}");
+          }
+        } catch (const Error& e) {
+          EXPECT_EQ(e.code(), "engine_closed") << e.what();
+          closed++;
+          return;
+        }
+      }
+    });
+  }
+  while (running < 4) std::this_thread::yield();
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  engine.reset();
+  for (auto& th : threads) th.join();
+  EXPECT_EQ(closed, 4);
 }
 
 }  // namespace

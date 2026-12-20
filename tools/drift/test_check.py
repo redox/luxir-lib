@@ -251,6 +251,14 @@ esac
         self.assertProblem("sync/coverage.md: no test EngineTest.Gone")
         self.assertProblem("sync/coverage.md: no golden case nope")
 
+    def test_workflow_without_bash_default_fails(self):
+        self.t.write(".github/workflows/x.yml", "on: push\njobs:\n  a:\n    steps:\n      - run: a | tee b\n")
+        self.assertProblem(".github/workflows/x.yml: no `defaults: run: shell: bash`")
+
+    def test_workflow_with_bash_default_passes(self):
+        self.t.write(".github/workflows/x.yml", "on: push\ndefaults:\n  run:\n    shell: bash\njobs: {}\n")
+        self.assertEqual(self.t.problems(), [])
+
     def test_summary_counts(self):
         s = check.summary(self.t.root)
         self.assertIn("src excluded 1/", s)
