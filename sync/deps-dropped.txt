@@ -1,0 +1,3 @@
+# Upstream vcpkg dependencies (upstream/deps/vcpkg.json) that luxir-lib does not take.
+# Format: <port>  # <reason>. Every upstream dependency must be either in vcpkg.json
+# or listed here; `tools/lx check` enforces it.

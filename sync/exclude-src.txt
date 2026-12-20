@@ -1,0 +1,14 @@
+# Upstream source files (relative to upstream/) that luxir-lib does NOT compile.
+# Format: <path>  # <reason>. A missing reason or a path that no longer exists
+# upstream fails `tools/lx check`. Add entries only via the coupling ladder in
+# .agent/skills/upstream-coupling/SKILL.md (keep > exclude+shim > header shadow > patch).
+src/luxir/main.cpp  # process entry point of the luxir server binary
+src/luxir/luxir_main.cpp  # server process wiring: CLI, listeners, signal handling
+src/luxir/luxir_main.h  # declares the server entry point and banner only
+src/luxir/server/GRPCServer.cpp  # gRPC transport
+src/luxir/server/GRPCServer.h  # gRPC transport
+src/luxir/server/HttpServer.cpp  # HTTP/JSON transport (Boost.Beast)
+src/luxir/server/HttpServer.h  # HTTP/JSON transport (Boost.Beast)
+src/luxir/server/Tls.cpp  # TLS for HTTP listeners and the replication client (OpenSSL)
+src/luxir/server/Tls.h  # TLS for HTTP listeners and the replication client (OpenSSL)
+src/luxir/server/ReplicationFollower.cpp  # replication client over HTTP; replaced by shims/ReplicationFollower.cpp

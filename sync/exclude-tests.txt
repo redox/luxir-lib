@@ -1,0 +1,4 @@
+# Upstream test files (relative to upstream/) that the parity suite does NOT compile.
+# Format: <path>  # <reason>. Every exclusion is counted and reported by `tools/lx check`.
+# Exclude only tests that need a server transport or an excluded file; never to hide
+# a failure caused by luxir-lib (fix the shim/build instead).

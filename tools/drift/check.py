@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Repository invariants for luxir-lib. No compiler needed; runs in seconds.
+
+Usage: tools/drift/check.py [--root DIR]   (exit 1 when any check fails)
+
+Checks:
+  - upstream/ is at the pinned commit (sync/upstream.env UPSTREAM_COMMIT) and unmodified
+  - every line of sync/exclude-*.txt names an existing upstream path and has a reason
+  - patches/ holds no more patches than PATCH_BUDGET
+  - tests/api (outside tests/api/internal) includes no upstream header
+  - our own files are ASCII only (upstream rule: no em dashes or other non-ASCII)
+  - every upstream vcpkg dependency is either in our vcpkg.json or in sync/deps-dropped.txt
+Extra checks register in CHECKS.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+EXCLUDE_FILES = ("sync/exclude-src.txt", "sync/exclude-tests.txt")
+# Our files that must be ASCII. upstream/, build trees and agent scratch are skipped.
+ASCII_DIRS = ("include", "src", "shims", "tests", "examples", "tools", "cmake", "sync",
+              "docs", ".agent", ".github", "vcpkg")
+ASCII_SUFFIXES = {".cpp", ".h", ".hpp", ".cc", ".py", ".md", ".cmake", ".txt", ".json",
+                  ".yml", ".yaml", ".sh", ".in", ".env", ".ndjson", ""}
+SKIP_PARTS = {"upstream", "build", ".git", ".superpowers", "__pycache__"}
+UPSTREAM_INCLUDE = re.compile(r'^\s*#\s*include\s*[<"](luxir/[^>"]+)[>"]', re.M)
+
+
+def read_env(root):
+    env = {}
+    p = root / "sync/upstream.env"
+    if p.exists():
+        for line in p.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                env[k.strip()] = v.strip()
+    return env
+
+
+def read_exclusions(path):
+    """Lines 'path  # reason'. Blank lines and lines starting with '#' are ignored.
+    Returns [(path, reason)]; reason is '' when missing."""
+    out = []
+    if not Path(path).exists():
+        return out
+    for raw in Path(path).read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        entry, _, reason = line.partition("#")
+        out.append((entry.strip(), reason.strip()))
+    return out
+
+
+def _git(cwd, *args):
+    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    return r.returncode, r.stdout.strip()
+
+
+def check_pin(root):
+    up = root / "upstream"
+    if not (up / ".git").exists():
+        return ["upstream/ is not checked out (git submodule update --init)"]
+    probs = []
+    want = read_env(root).get("UPSTREAM_COMMIT", "")
+    rc, head = _git(up, "rev-parse", "HEAD")
+    if rc != 0 or head != want:
+        probs.append(f"upstream pin mismatch: upstream/ is at {head or '?'}, sync/upstream.env says {want or '?'}")
+    rc, status = _git(up, "status", "--porcelain")
+    if status:
+        probs.append("upstream/ has local modifications (never edit upstream/):\n  " + status.replace("\n", "\n  "))
+    return probs
+
+
+def check_exclusions(root):
+    probs = []
+    for rel in EXCLUDE_FILES:
+        for entry, reason in read_exclusions(root / rel):
+            if not reason:
+                probs.append(f"{rel}: '{entry}' has no reason (format: 'path  # reason')")
+            if not (root / "upstream" / entry.rstrip("/")).exists():
+                probs.append(f"{rel}: '{entry}' does not exist upstream (stale exclusion?)")
+    return probs
+
+
+def patch_count(root):
+    d = root / "patches"
+    return len([p for p in d.glob("*.patch")]) if d.exists() else 0
+
+
+def check_patches(root):
+    budget = int(read_env(root).get("PATCH_BUDGET", "0"))
+    n = patch_count(root)
+    if n > budget:
+        return [f"patch budget exceeded: {n} patches in patches/, budget {budget} (see docs/upstream-sync.md)"]
+    return []
+
+
+def check_api_includes(root):
+    probs = []
+    api = root / "tests/api"
+    if not api.exists():
+        return probs
+    for p in sorted(api.rglob("*")):
+        if not p.is_file() or "internal" in p.relative_to(api).parts:
+            continue
+        for m in UPSTREAM_INCLUDE.finditer(p.read_text(errors="replace")):
+            probs.append(f"{p.relative_to(root)}: includes upstream header {m.group(1)}; "
+                         "api tests use <luxir_lib/...> only (or move to tests/api/internal/)")
+    return probs
+
+
+def _our_files(root):
+    for d in ASCII_DIRS:
+        base = root / d
+        if not base.exists():
+            continue
+        for p in base.rglob("*"):
+            if p.is_file() and not (SKIP_PARTS & set(p.relative_to(root).parts)):
+                yield p
+    for p in root.glob("*"):
+        if p.is_file():
+            yield p
+
+
+def check_ascii(root):
+    probs = []
+    for p in sorted(set(_our_files(root))):
+        if p.suffix not in ASCII_SUFFIXES and p.name not in ("lx",):
+            continue
+        data = p.read_bytes()
+        try:
+            data.decode("ascii")
+        except UnicodeDecodeError:
+            text = data.decode("utf-8", errors="replace")
+            for n, line in enumerate(text.splitlines(), 1):
+                if any(ord(c) > 127 for c in line):
+                    probs.append(f"{p.relative_to(root)}:{n}: non-ASCII character (use ASCII; '-' not em dash)")
+                    break
+    return probs
+
+
+def _dep_names(manifest):
+    names = set()
+
+    def add(items):
+        for d in items or []:
+            names.add(d if isinstance(d, str) else d["name"])
+
+    add(manifest.get("dependencies"))
+    for feat in (manifest.get("features") or {}).values():
+        add(feat.get("dependencies"))
+    return names
+
+
+def check_deps(root):
+    up_manifest = root / "upstream/deps/vcpkg.json"
+    ours_manifest = root / "vcpkg.json"
+    if not up_manifest.exists() or not ours_manifest.exists():
+        return []
+    upstream = _dep_names(json.loads(up_manifest.read_text()))
+    ours = _dep_names(json.loads(ours_manifest.read_text()))
+    dropped = {e for e, _ in read_exclusions(root / "sync/deps-dropped.txt")}
+    probs = []
+    for d in sorted(upstream - ours - dropped):
+        probs.append(f"upstream vcpkg dependency '{d}' is neither in vcpkg.json nor in sync/deps-dropped.txt")
+    for d in sorted(ours & dropped):
+        probs.append(f"dependency '{d}' is both in vcpkg.json and sync/deps-dropped.txt")
+    for d in sorted(dropped - upstream):
+        probs.append(f"sync/deps-dropped.txt: '{d}' is not an upstream dependency (stale?)")
+    for e, reason in read_exclusions(root / "sync/deps-dropped.txt"):
+        if not reason:
+            probs.append(f"sync/deps-dropped.txt: '{e}' has no reason")
+    return probs
+
+
+CHECKS = [check_pin, check_exclusions, check_patches, check_api_includes, check_ascii, check_deps]
+
+
+def check_all(root):
+    root = Path(root)
+    probs = []
+    for c in CHECKS:
+        probs.extend(c(root))
+    return probs
+
+
+def _count(root, rel, sub, suffixes):
+    base = root / "upstream" / sub
+    total = [p for p in base.rglob("*") if p.is_file() and p.suffix in suffixes] if base.exists() else []
+    excluded = set()
+    for entry, _ in read_exclusions(root / rel):
+        target = root / "upstream" / entry.rstrip("/")
+        if target.is_dir():
+            excluded.update(p for p in target.rglob("*") if p.is_file() and p.suffix in suffixes)
+        elif target.exists() and target.suffix in suffixes:
+            excluded.add(target)
+    return len(excluded), len(total)
+
+
+def summary(root):
+    root = Path(root)
+    se, st = _count(root, "sync/exclude-src.txt", "src", {".cpp", ".h"})
+    te, tt = _count(root, "sync/exclude-tests.txt", "test", {".cpp"})
+    budget = int(read_env(root).get("PATCH_BUDGET", "0"))
+    return (f"src excluded {se}/{st} files, tests excluded {te}/{tt} files, "
+            f"patches {patch_count(root)}/{budget}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root", default=Path(__file__).resolve().parents[2])
+    args = ap.parse_args()
+    probs = check_all(args.root)
+    for p in probs:
+        print(f"drift: {p}")
+    print(f"drift: {summary(args.root)}")
+    print("drift: OK" if not probs else f"drift: {len(probs)} problem(s)")
+    return 1 if probs else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
