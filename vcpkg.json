@@ -1,0 +1,60 @@
+{
+  "name": "luxir-lib",
+  "version-string": "0.1.0",
+  "description": "Luxir search engine as an embeddable C++ library. Derived from upstream/deps/vcpkg.json: same baseline, minus sync/deps-dropped.txt.",
+  "builtin-baseline": "a1cae005c39be7b18ba319fced856b68d7276271",
+  "dependencies": [
+    "abseil",
+    "boost-core",
+    "boost-sort",
+    "boost-thread",
+    "boost-intrusive",
+    "xxhash",
+    "gtl",
+    "protobuf",
+    "openssl",
+    "spdlog",
+    "lz4",
+    "zstd",
+    "cli11",
+    {
+      "name": "curl",
+      "default-features": false,
+      "features": [
+        "openssl"
+      ]
+    },
+    "glaze",
+    "faiss",
+    "tbb",
+    {
+      "name": "openblas",
+      "default-features": false,
+      "features": [
+        "dynamic-arch"
+      ],
+      "platform": "!osx"
+    }
+  ],
+  "features": {
+    "icu": {
+      "description": "ICU libraries for out-of-tree plugins that need them",
+      "dependencies": [
+        "icu"
+      ]
+    },
+    "jemalloc": {
+      "description": "jemalloc as the process allocator; sanitizer installs omit it",
+      "dependencies": [
+        "jemalloc"
+      ]
+    },
+    "tests": {
+      "description": "luxir-lib test suites (api, golden, parity)",
+      "dependencies": [
+        "benchmark",
+        "gtest"
+      ]
+    }
+  }
+}

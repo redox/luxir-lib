@@ -1,0 +1,5 @@
+# Public API tests. Files directly in tests/api include only <luxir_lib/...>;
+# tests/api/internal may include upstream headers (engine wiring, shims).
+file(GLOB _api_tests CONFIGURE_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/*.cpp ${CMAKE_CURRENT_LIST_DIR}/internal/*.cpp)
+luxir_lib_add_suite(api ${_api_tests})
+target_link_libraries(luxir_lib_api PRIVATE luxir_lib_engine)

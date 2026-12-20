@@ -56,13 +56,31 @@ run_in_image() {
     --workdir "$CONTAINER_ROOT"
     --env HOME="$CONTAINER_ROOT/build/home"
     --env CCACHE_DIR=/luxir-lib-cache/ccache
-    --env CCACHE_BASEDIR="$CONTAINER_ROOT"
+    --env LUXIR_CACHE_DIR=/luxir-lib-cache
     --env LUXIR_LIB_IN_IMAGE=1)
   [[ -t 0 && -t 1 ]] && opts+=(-t)
   exec "$engine" run "${opts[@]}" "$(image_ref)" "$@"
 }
 
 preset_dir() { echo "$ROOT/build/$1"; }
+
+# Our preset names -> upstream's container presets (upstream/CMakePresets.json).
+upstream_preset() {
+  case $1 in
+    dev) echo container-debug ;;
+    release) echo container-release ;;
+    asan) echo container-asan ;;
+    *) echo "lx: unknown preset '$1' (dev, release, asan)" >&2; exit 2 ;;
+  esac
+}
+
+# Configure upstream's top-level CMake with the luxir-lib hook (cmake/LuxirLibHook.cmake).
+configure() {
+  local preset=$1; shift
+  cmake -S "$ROOT/upstream" --preset "$(upstream_preset "$preset")" -B "$(preset_dir "$preset")" \
+    -DCMAKE_PROJECT_INCLUDE="$ROOT/cmake/LuxirLibHook.cmake" \
+    -DLUXIR_CCACHE_RELATIVE_PATHS=OFF "$@"
+}
 
 cmd_build() {
   local preset=dev
@@ -74,9 +92,9 @@ cmd_build() {
   log="$ROOT/build/$preset.log"
   mkdir -p "$ROOT/build"
   if [[ ! -f $dir/build.ninja ]]; then
-    cmake --preset "$preset" > "$log" 2>&1 || { tail -60 "$log"; echo "lx: configure failed (full log: build/$preset.log)"; exit 1; }
+    configure "$preset" > "$log" 2>&1 || { tail -60 "$log"; echo "lx: configure failed (full log: build/$preset.log)"; exit 1; }
   fi
-  cmake --build --preset "$preset" "$@" >> "$log" 2>&1 || ec=$?
+  cmake --build "$dir" "$@" >> "$log" 2>&1 || ec=$?
   grep -n "warning:" "$log" | grep -v '^.*upstream/deps/' | head -40 || true
   if [[ $ec -ne 0 ]]; then
     grep -n -m 30 -E "error:|undefined reference|FAILED:" "$log" || true

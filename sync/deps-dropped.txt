@@ -1,3 +1,6 @@
 # Upstream vcpkg dependencies (upstream/deps/vcpkg.json) that luxir-lib does not take.
 # Format: <port>  # <reason>. Every upstream dependency must be either in vcpkg.json
 # or listed here; `tools/lx check` enforces it.
+grpc  # gRPC transport (server/GRPCServer) is excluded; cmake/stubs/gRPC satisfies upstream's find_package
+boost-beast  # HTTP transport (server/HttpServer) is excluded; Beast is header-only and only those files use it
+openssl-fips-provider  # FIPS mode (--fips) is a server deployment concern; OpenSSL itself is kept (S3 signing, util/Fips)

@@ -1,0 +1,8 @@
+{
+  "overlay-ports": [
+    "upstream/deps/ports"
+  ],
+  "overlay-triplets": [
+    "upstream/deps/triplets"
+  ]
+}
