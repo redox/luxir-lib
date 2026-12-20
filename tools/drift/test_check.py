@@ -116,11 +116,54 @@ class CheckTest(unittest.TestCase):
         self.t.write("sync/deps-dropped.txt", "grpc  # x\ntbb  # y\n")
         self.assertProblem("both")
 
+    def _blob(self, rel):
+        return subprocess.run(["git", "-C", str(self.t.root / "upstream"), "rev-parse", f"HEAD:{rel}"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def test_current_mirror_passes(self):
+        blob = self._blob("test/basic_tests/HttpApiTest.cpp")
+        self.t.write("tests/parity/support/Main.cpp", f"// mirrors: test/basic_tests/HttpApiTest.cpp @ {blob}\n")
+        self.assertEqual(self.t.problems(), [])
+
+    def test_stale_mirror_fails(self):
+        self.t.write("tests/parity/support/Main.cpp", "// mirrors: test/basic_tests/HttpApiTest.cpp @ " + "0" * 40 + "\n")
+        self.assertProblem("stale mirror")
+
+    def test_mirror_of_missing_upstream_file_fails(self):
+        self.t.write("tests/parity/support/Main.cpp", "// mirrors: test/nope.cpp @ " + "0" * 40 + "\n")
+        self.assertProblem("does not exist upstream")
+
+    def _upstream_commit(self, rel, text):
+        up = self.t.root / "upstream"
+        self.t.write(f"upstream/{rel}", text)
+        git(up, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+        git(up, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "add")
+        sha = subprocess.run(["git", "-C", str(up), "rev-parse", "HEAD"], check=True,
+                             capture_output=True, text=True).stdout.strip()
+        self.t.write("sync/upstream.env", f"UPSTREAM_COMMIT={sha}\nPATCH_BUDGET=0\n")
+
+    def test_flaky_entry_for_existing_test_passes(self):
+        self._upstream_commit("test/basic_tests/GateTest.cpp", "TEST_F(GateTest, latency) {}\n")
+        self.t.write("sync/flaky-tests.txt", "GateTest.latency  # timing under shared CPUs\n")
+        self.assertEqual(self.t.problems(), [])
+
+    def test_flaky_entry_for_missing_test_fails(self):
+        self.t.write("sync/flaky-tests.txt", "GateTest.gone  # timing\n")
+        self.assertProblem("no such upstream test")
+
+    def test_flaky_entry_without_reason_fails(self):
+        self._upstream_commit("test/basic_tests/GateTest.cpp", "TEST(GateTest, latency) {}\n")
+        self.t.write("sync/flaky-tests.txt", "GateTest.latency\n")
+        self.assertProblem("has no reason")
+
     def test_summary_counts(self):
         s = check.summary(self.t.root)
         self.assertIn("src excluded 1/", s)
         self.assertIn("tests excluded 1/", s)
         self.assertIn("patches 0/0", s)
+
+    def test_parity_summary_counts(self):
+        self.assertEqual(check.parity_summary(self.t.root), "parity: files included 0/1, excluded 1")
 
 
 if __name__ == "__main__":

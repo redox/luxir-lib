@@ -2,3 +2,43 @@
 # Format: <path>  # <reason>. Every exclusion is counted and reported by `tools/lx check`.
 # Exclude only tests that need a server transport or an excluded file; never to hide
 # a failure caused by luxir-lib (fix the shim/build instead).
+test/test/LuxirTest.cpp  # test main(): starts the gRPC test server and prints luxir_banner; replaced by tests/parity/support/ParityMain.cpp
+test/allocation_tests/  # separate upstream executable (allocator --wrap), not part of luxir_test
+test/fips_tests/  # separate upstream executable; the FIPS provider is a dropped dependency
+test/cache/  # separate upstream executables (cache object library)
+test/plugins/  # built into plugin libraries, not luxir_test
+test/blas_lapack_test.cpp  # standalone program with its own main
+test/bench/RequestBM.cpp  # benchmarks requests through the gRPC test server (GrpcLuxirTest.h)
+test/basic_tests/BucketSyncerTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/ChecksumVerifyTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/CollectionAdminApiTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/CollectionOwnershipTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/CollectionSplitTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/ControlPlaneTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/DocIdTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/FieldVariantsGenerationTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/GeoTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/GrpcIndexTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/GrpcSearchTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/HttpApiTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/HttpFailureTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/HttpLimitsTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/IndexFormatTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/IndexSortTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/InflightRegistryTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/MemoryPressureTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/MultiMatchQueryTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/NestedTransportTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/ReadOnlyNodeTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/ReplicationFollowerTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/ReplicationHttpTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/SnapshotFreshnessTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/SourceHttpTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/StatsMetricsTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/TransportSecurityTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/UpdateAdmissionTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/UpdateGateTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
+test/basic_tests/IndexWriterTest.cpp  # failedFlushCauseIsPrivateOnLaterRpc runs a GRPCServer and gRPC client; file-level exclusion drops its 166 other tests (follow-up: per-test exclusion)
+test/test/GrpcClient.cpp  # gRPC client helper for the transport tests (links grpc++)
+test/basic_tests/ServerStartupTest.cpp  # starts GRPCServer (excluded transport)
+test/basic_tests/SystemdNotifyTest.cpp  # starts HttpServer (excluded transport)

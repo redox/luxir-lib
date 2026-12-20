@@ -140,7 +140,13 @@ cmd_test() {
       if [[ -n $shard ]]; then
         export GTEST_SHARD_INDEX=$(( ${shard%/*} - 1 )) GTEST_TOTAL_SHARDS=${shard#*/}
       fi
-      "$dir/bin/luxir_lib_parity_tests" "${GTEST_BRIEF[@]}" ${extra[@]+"${extra[@]}"} ;;
+      # Known timing-flaky upstream tests are filtered out unless the caller picks tests.
+      if [[ -z ${GTEST_FILTER:-} && " ${extra[*]+${extra[*]}} " != *" --gtest_filter"* ]]; then
+        local flaky
+        flaky=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$ROOT/sync/flaky-tests.txt" | paste -sd: -)
+        [[ -n $flaky ]] && export GTEST_FILTER="-$flaky"
+      fi
+      "$dir/bin/luxir_test" "${GTEST_BRIEF[@]}" ${extra[@]+"${extra[@]}"} ;;
     all)
       for s in api golden examples parity; do
         echo "== $s"; LUXIR_LIB_IN_IMAGE=1 "$ROOT/tools/lx" test "$s" --preset "$preset"

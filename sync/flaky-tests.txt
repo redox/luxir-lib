@@ -1,0 +1,5 @@
+# Upstream tests that `tools/lx test parity` filters out because they are timing-sensitive
+# on shared CI/Docker CPUs, not because luxir-lib breaks them. Format: Suite.name  # reason.
+# `tools/lx check` fails when an entry no longer names an upstream test. Never list a test
+# here to hide a deterministic failure; re-run it alone first (lx test parity -- --gtest_filter=...).
+BackgroundGateBuildTest.narrowedBuildKeepsSearchLatency  # asserts wide-build search latency > 2x narrow on 2 pinned CPUs; passed 2 of 3 isolated runs in the Docker VM (Ruling, Task 5)

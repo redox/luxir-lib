@@ -179,7 +179,58 @@ def check_deps(root):
     return probs
 
 
-CHECKS = [check_pin, check_exclusions, check_patches, check_api_includes, check_ascii, check_deps]
+MIRROR = re.compile(r"^\s*(?://|#)\s*mirrors:\s*(\S+)\s*@\s*([0-9a-f]{40})\s*$", re.M)
+
+
+def check_mirrors(root):
+    """Files that copy an upstream file declare `mirrors: <upstream path> @ <git blob>`;
+    the blob must still be upstream's, so an upstream change forces a re-sync."""
+    probs = []
+    up = root / "upstream"
+    for p in sorted(set(_our_files(root))):
+        if p.suffix not in ASCII_SUFFIXES:
+            continue
+        try:
+            text = p.read_text(errors="replace")
+        except OSError:
+            continue
+        for path, blob in MIRROR.findall(text):
+            rel = p.relative_to(root)
+            if not (up / path).exists():
+                probs.append(f"{rel}: mirrors '{path}', which does not exist upstream")
+                continue
+            r = subprocess.run(["git", "-C", str(up), "rev-parse", f"HEAD:{path}"],
+                               capture_output=True, text=True)
+            current = r.stdout.strip()
+            if current != blob:
+                probs.append(f"{rel}: stale mirror of '{path}' (recorded {blob[:12]}, upstream {current[:12]}); "
+                             f"re-apply it (see the file's header)")
+    return probs
+
+
+FLAKY_FILE = "sync/flaky-tests.txt"
+
+
+def check_flaky(root):
+    """Each sync/flaky-tests.txt entry (Suite.name  # reason) names a test upstream defines."""
+    probs = []
+    path = root / FLAKY_FILE
+    if not path.exists():
+        return probs
+    tests_dir = root / "upstream/test"
+    sources = [p.read_text(errors="replace") for p in tests_dir.rglob("*.cpp")] if tests_dir.exists() else []
+    for entry, reason in read_exclusions(path):
+        if not reason:
+            probs.append(f"{FLAKY_FILE}: '{entry}' has no reason (format: 'Suite.name  # reason')")
+        suite, _, name = entry.partition(".")
+        pat = re.compile(r"\bTEST(?:_F|_P)?\s*\(\s*" + re.escape(suite) + r"\s*,\s*" + re.escape(name) + r"\s*\)")
+        if not name or not any(pat.search(t) for t in sources):
+            probs.append(f"{FLAKY_FILE}: '{entry}': no such upstream test (renamed or removed?)")
+    return probs
+
+
+CHECKS = [check_pin, check_exclusions, check_patches, check_api_includes, check_ascii, check_deps,
+          check_mirrors, check_flaky]
 
 
 def check_all(root):
@@ -212,6 +263,12 @@ def summary(root):
             f"patches {patch_count(root)}/{budget}")
 
 
+def parity_summary(root):
+    root = Path(root)
+    te, tt = _count(root, "sync/exclude-tests.txt", "test", {".cpp"})
+    return f"parity: files included {tt - te}/{tt}, excluded {te}"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", default=Path(__file__).resolve().parents[2])
@@ -220,6 +277,7 @@ def main():
     for p in probs:
         print(f"drift: {p}")
     print(f"drift: {summary(args.root)}")
+    print(parity_summary(args.root))
     print("drift: OK" if not probs else f"drift: {len(probs)} problem(s)")
     return 1 if probs else 0
 
