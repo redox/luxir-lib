@@ -209,7 +209,8 @@ cmd_sync() {
   local sub=${1:-}; shift || true
   case $sub in
     ports) exec python3 tools/sync/ports.py "$@" ;;
-    status|report|bump) exec python3 tools/sync/sync.py "$sub" "$@" ;;
+    status|report) exec python3 tools/sync/report.py "$sub" "$@" ;;
+    bump) exec tools/sync/bump.sh "$@" ;;
     *) usage; exit 2 ;;
   esac
 }
