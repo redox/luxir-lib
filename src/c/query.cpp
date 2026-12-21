@@ -34,6 +34,16 @@ luxir::Query* lowerQuery(const luxir::api::Query& wire, luxir::Schema& schema,
   }
 }
 
+luxir::api::Query withSearchWidth(const luxir::api::Query& wire, uint32_t efSearch) {
+  luxir::api::Query out = wire;  // shallow: views still point into the prepared query
+  auto* knn = std::get_if<luxir::api::KnnQuery>(&out.kind);
+  if (knn == nullptr || efSearch == 0) return out;
+  auto ivf = knn->ivf.value_or(luxir::api::KnnQuery::Ivf{});
+  ivf.nprobe = (int32_t)std::min<uint32_t>(efSearch, INT32_MAX);
+  knn->ivf = ivf;
+  return out;
+}
+
 }  // namespace luxir_c
 
 namespace {

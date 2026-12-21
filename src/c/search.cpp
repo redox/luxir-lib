@@ -54,6 +54,7 @@ std::pair<int32_t, int32_t> local(const luxir::IndexReader::Segment& segment, Do
 
 // A query lowered against one index for one call, and the weight built for it.
 struct Execution {
+  luxir::api::Query wire;  // the prepared query with this call's search width
   luxir::MemPool pool;
   google::protobuf::Arena arena;
   luxir::Query* query = nullptr;
@@ -62,9 +63,10 @@ struct Execution {
   std::unique_ptr<luxir::Query::Weight::PreparedWeight> prepared;
   std::vector<luxir::DocSet*> domains;
 
-  Execution(const luxir_index& index, const luxir_query& q, int32_t flags) {
+  Execution(const luxir_index& index, const luxir_query& q, int32_t flags, uint32_t efSearch = 0)
+      : wire(withSearchWidth(*q.wire, efSearch)) {
     auto schema = index.reader->schema();
-    query = lowerQuery(*q.wire, *schema, &index.reader, pool, arena);
+    query = lowerQuery(wire, *schema, &index.reader, pool, arena);
     if (query == nullptr) return;
     context = luxir::Query::Context::create(&arena, pool, *index.reader);
     weight = context->createRootWeight(*query, flags);
@@ -213,7 +215,7 @@ extern "C" int luxir_search(const luxir_index* index, const luxir_query* query, 
     if (top && o.limit > 0) flags |= luxir::Query::ALLOW_PRUNING;
 
     ReadSession session;
-    Execution run(*index, *query, flags);
+    Execution run(*index, *query, flags, o.ef_search);
     std::vector<Hit> hits;
     if (run.query != nullptr && range.begin < range.end) {
       TopCollector best(o.limit);

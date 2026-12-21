@@ -3,6 +3,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { LX_MAX_TESTS = 512 };
@@ -35,6 +36,10 @@ void lx_fail(const char* file, int line, const char* fmt, ...) {
 }
 
 int main(int argc, char** argv) {
+#if defined(__APPLE__)
+  /* Accelerate runs its own threads; the thread-count tests count ours. */
+  setenv("VECLIB_MAXIMUM_THREADS", "1", 1);
+#endif
   const char* filter = argc > 1 ? argv[1] : NULL;
   int run = 0, failed = 0;
   for (int i = 0; i < num_tests; i++) {

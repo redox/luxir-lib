@@ -43,4 +43,8 @@ luxir::Query* lowerQuery(const luxir::api::Query& wire, luxir::Schema& schema,
                          const std::shared_ptr<luxir::IndexReader>* reader, luxir::MemPool& pool,
                          google::protobuf::Arena& arena);
 
+// wire with a kNN root's IVF effort (ivf.nprobe) set to efSearch: upstream's
+// approximate kNN is IVF, and nprobe is its search width. 0, or another query: wire.
+luxir::api::Query withSearchWidth(const luxir::api::Query& wire, uint32_t efSearch);
+
 }  // namespace luxir_c
