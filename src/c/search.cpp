@@ -218,6 +218,10 @@ extern "C" int luxir_search(const luxir_index* index, const luxir_query* query, 
     Execution run(*index, *query, flags, o.ef_search);
     std::vector<Hit> hits;
     if (run.query != nullptr && range.begin < range.end) {
+      // Every match of a constant-scoring query (regex, wildcard, fuzzy, ...) scores the
+      // same, so its top K are its first K in doc order, as upstream's own collector
+      // reduces them; scoring a walk of every match would give the same hits.
+      bool ranked = top && !run.weight->isConstantScoring();
       TopCollector best(o.limit);
       auto segments = reader.segments();
       for (uint32_t s = 0; s < segments.size(); s++) {
@@ -225,10 +229,10 @@ extern "C" int luxir_search(const luxir_index* index, const luxir_query* query, 
         if (begin >= end) continue;
         auto* scorer = run.scorer(segments[s]);
         if (scorer == nullptr) continue;
-        if (top) best.collect(*scorer, s, begin, end);
+        if (ranked) best.collect(*scorer, s, begin, end);
         else if (collectDocOrder(*scorer, s, begin, end, o.limit, scores, hits)) break;
       }
-      if (top) hits = best.take();
+      if (ranked) hits = best.take();
     }
     *out = buildHits(reader, index->rowKey, std::move(hits), scores, columns);
     return LUXIR_OK;

@@ -55,9 +55,11 @@ TEST(QueryHintsTest, Splits) {
   EXPECT_TRUE(q(R"({"phrase":{"field":"title","text":"round plain"}})").splits());
   EXPECT_TRUE(q(R"({"all":true})").splits());
   EXPECT_TRUE(q(R"({"boolean":{"required":[{"match":{"title":"round"}}],"optional":[{"match":{"title":"plain"}}]}})").splits());
-  EXPECT_FALSE(q(R"({"regex":{"field":"title","pattern":"r.*d"}})").splits());
-  EXPECT_FALSE(q(R"({"fuzzy":{"field":"title","term":"rond"}})").splits());
-  EXPECT_FALSE(q(R"({"wildcard":{"field":"title","pattern":"ro*"}})").splits());
+  // Multi-term queries: the dictionary scan repeats per split, the match walk divides.
+  EXPECT_TRUE(q(R"({"regex":{"field":"title","pattern":"r.*d"}})").splits());
+  EXPECT_TRUE(q(R"({"fuzzy":{"field":"title","term":"rond"}})").splits());
+  EXPECT_TRUE(q(R"({"wildcard":{"field":"title","pattern":"ro*"}})").splits());
+  EXPECT_TRUE(q(R"({"prefix":{"field":"title","prefix":"ro"}})").splits());
 }
 
 TEST(QueryHintsTest, CountsWithoutPostings) {

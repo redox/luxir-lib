@@ -14,6 +14,11 @@ bool splitsByDocRange(const luxir::api::Query& wire) {
         if constexpr (std::is_same_v<T, Match> || std::is_same_v<T, PhraseQuery> ||
                       std::is_same_v<T, MatchPhrasePrefixQuery> || std::is_same_v<T, bool>) {
           return true;
+        } else if constexpr (std::is_same_v<T, PrefixQuery> || std::is_same_v<T, WildcardQuery> ||
+                             std::is_same_v<T, RegexQuery> || std::is_same_v<T, FuzzyQuery>) {
+          // Their term expansion is per segment, not per doc: each split repeats the
+          // dictionary scan and divides the match walk.
+          return true;
         } else if constexpr (std::is_same_v<T, BooleanQuery>) {
           for (auto list : {arm.required, arm.optional, arm.filter, arm.prohibited})
             for (const auto& clause : list)

@@ -76,12 +76,15 @@ the derived schema, which queries are prepared against.
 `boolean`, `range`, `knn`, ...). `luxir_search` runs it with `luxir_search_options`:
 
 - `LUXIR_COLLECT_TOP`: the `limit` best by score (ties in no promised order), or every
-  match with `limit` 0;
+  match with `limit` 0. A query whose matches all score the same (regex, wildcard,
+  fuzzy, prefix) returns its first `limit` matches in doc order, as upstream does;
 - `LUXIR_COLLECT_DOC_ORDER`: matches in doc order, the first `limit`, scored with
   `want_scores`;
 - `doc_begin`/`doc_end`: a range of doc ids (`0` to `num_docs`), to split one index
   across workers; `luxir_query_splits_by_doc_range` says whether a query gives the same
-  results that way;
+  results that way (term, phrase, phrase prefix, match-all, regex, wildcard, fuzzy,
+  prefix, and booleans of those). A regex, wildcard, fuzzy or prefix query scans the
+  term dictionary in every range, so its splits divide only the walk over its matches;
 - `columns`: column values to return beside the row keys (`LUXIR_INT64` for integers,
   dates and booleans, `LUXIR_DOUBLE` for floats);
 - `ef_search`: kNN search width (IVF lists probed; 0 = the engine's choice). kNN needs

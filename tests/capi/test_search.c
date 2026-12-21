@@ -1,7 +1,9 @@
 /* luxir_index_open, luxir_query_prepare, luxir_search, luxir_count over one fixture index. */
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "fixtures.h"
 #include "harness.h"
@@ -128,6 +130,151 @@ LX_TEST(test_search_doc_range_scores_whole_segment) {
   luxir_index_close(index);
 }
 
+static double now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
+}
+
+/* The fastest of five searches, in ms. */
+static double best_of_five(luxir_index* index, luxir_query* q, const luxir_search_options* o, luxir_hits** keep) {
+  double best = 1e18;
+  for (int i = 0; i < 5; i++) {
+    luxir_hits* hits = NULL;
+    double t = now_ms();
+    if (luxir_search(index, q, o, &hits) != LUXIR_OK) return -1;
+    t = now_ms() - t;
+    if (t < best) best = t;
+    if (keep != NULL && *keep == NULL) *keep = hits;
+    else luxir_hits_free(hits);
+  }
+  return best;
+}
+
+/* 100000 rows of 20 words from w0..w49999: w1* expands to 11111 terms, past upstream's lazy
+ * (pruning) union.
+ * The builder owns info->schema_json: free it after the searches. */
+static luxir_builder* build_words(lx_mem_writer* w, luxir_build_info* info) {
+  enum { N = 100000 };
+  uint64_t* rids = calloc(N, sizeof *rids);
+  char** bodies = calloc(N, sizeof *bodies);
+  uint64_t x = 1;
+  for (size_t i = 0; i < N; i++) {
+    rids[i] = i;
+    bodies[i] = malloc(20 * 7 + 1);
+    char* p = bodies[i];
+    for (int k = 0; k < 20; k++) {
+      x = x * 6364136223846793005ull + 1442695040888963407ull;
+      p += sprintf(p, "w%u ", (unsigned)((x >> 33) % 50000));
+    }
+  }
+  lx_columns cols = {0};
+  lx_columns_add(&cols, lx_col_u64("rid", rids, N));
+  lx_columns_add(&cols, lx_col_utf8("body", (const char* const*)bodies, N));
+  struct ArrowSchema schema;
+  struct ArrowArray batch;
+  lx_batch_export(&cols, &schema, &batch);
+  for (size_t i = 0; i < N; i++) free(bodies[i]);
+  free(bodies);
+  free(rids);
+  luxir_build_options options = {.row_key_column = "rid"};
+  luxir_builder* b = luxir_builder_new(&schema, &options);
+  schema.release(&schema);
+  lx_mem_writer_init(w);
+  if (b == NULL || luxir_builder_add(b, &batch) != LUXIR_OK || luxir_builder_finish(b, &w->writer, info) != LUXIR_OK)
+    lx_fail(__FILE__, __LINE__, "building the word index failed");
+  return b;
+}
+
+/* Regex, wildcard and fuzzy matches all score the same, so the top K are the first K
+ * matches in doc order, as upstream's own search reduces them: not a scored walk over
+ * every match of every expanded term. */
+LX_TEST(test_search_constant_scoring_top_is_first_matches) {
+  lx_mem_writer w;
+  luxir_build_info info = {0};
+  luxir_builder* b = build_words(&w, &info);
+  LX_REQUIRE(b != NULL);
+  const char* schema = info.schema_json;
+  lx_mem_reader r;
+  lx_mem_reader_init(&r, w.data, w.size);
+  luxir_index* index = luxir_index_open(&r.reader);
+  const char* json = "{\"wildcard\":{\"field\":\"body\",\"pattern\":\"w1*\"}}";
+  luxir_query* q = luxir_query_prepare(schema, json, strlen(json));
+  LX_REQUIRE(index != NULL && q != NULL);
+  luxir_search_options o = top(10);
+  luxir_hits* best = NULL;
+  double top_ms = best_of_five(index, q, &o, &best);
+  o = doc_order(10);
+  o.want_scores = 1;
+  luxir_hits* first = NULL;
+  double first_ms = best_of_five(index, q, &o, &first);
+  LX_REQUIRE(best != NULL && first != NULL);
+  LX_CHECK_EQ_INT(best->count, 10);
+  LX_CHECK_EQ_INT(first->count, 10);
+  for (uint64_t i = 0; i < 10 && i < best->count && i < first->count; i++) {
+    LX_CHECK_EQ_INT(best->row_keys[i], first->row_keys[i]);
+    LX_CHECK(best->scores[i] == first->scores[i]);
+  }
+  if (!(top_ms <= 4 * first_ms + 2)) printf("  top %.2f ms, first matches %.2f ms\n", top_ms, first_ms);
+  LX_CHECK(top_ms <= 4 * first_ms + 2);
+  luxir_hits_free(best);
+  luxir_hits_free(first);
+  luxir_query_free(q);
+  luxir_index_close(index);
+  luxir_builder_free(b);
+  lx_mem_writer_free(&w);
+}
+
+/* Four doc ranges of a multi-term query return exactly the whole index's matches, and
+ * their first K are the whole index's top K. */
+LX_TEST(test_search_multi_term_splits_match_whole) {
+  lx_index_fixture big;
+  lx_build_fixture(50000, &big);
+  lx_mem_reader r;
+  luxir_index* index = lx_open_fixture(&big, &r);
+  LX_REQUIRE(index != NULL);
+  const char* queries[] = {"{\"regex\":{\"field\":\"title\",\"pattern\":\"1[0-9]*7\"}}",
+                           "{\"wildcard\":{\"field\":\"title\",\"pattern\":\"*42*\"}}",
+                           "{\"fuzzy\":{\"field\":\"title\",\"term\":\"12345\",\"max_edits\":1}}",
+                           "{\"prefix\":{\"field\":\"title\",\"prefix\":\"314\"}}"};
+  for (size_t k = 0; k < sizeof queries / sizeof *queries; k++) {
+    luxir_query* q = luxir_query_prepare(big.schema_json, queries[k], strlen(queries[k]));
+    LX_REQUIRE(q != NULL);
+    LX_CHECK_EQ_INT(luxir_query_splits_by_doc_range(q), 1);
+    luxir_search_options o = doc_order(0);
+    luxir_hits* whole = NULL;
+    LX_CHECK_STATUS(luxir_search(index, q, &o, &whole), LUXIR_OK);
+    LX_REQUIRE(whole != NULL && whole->count > 10);
+    uint64_t seen = 0;
+    for (uint32_t s = 0; s < 4; s++) {
+      o.doc_begin = s * 12500;
+      o.doc_end = (s + 1) * 12500;
+      luxir_hits* part = NULL;
+      LX_CHECK_STATUS(luxir_search(index, q, &o, &part), LUXIR_OK);
+      for (uint64_t i = 0; part != NULL && i < part->count && seen + i < whole->count; i++)
+        LX_CHECK_EQ_INT(part->row_keys[i], whole->row_keys[seen + i]);
+      seen += part != NULL ? part->count : 0;
+      luxir_hits_free(part);
+    }
+    LX_CHECK_EQ_INT(seen, whole->count);
+    luxir_search_options t = top(10);
+    luxir_hits* best = NULL;
+    t.doc_end = 12500;
+    LX_CHECK_STATUS(luxir_search(index, q, &t, &best), LUXIR_OK);
+    luxir_search_options all = top(10);
+    luxir_hits* overall = NULL;
+    LX_CHECK_STATUS(luxir_search(index, q, &all, &overall), LUXIR_OK);
+    for (uint64_t i = 0; best != NULL && overall != NULL && i < best->count && i < overall->count; i++)
+      LX_CHECK(best->scores[i] == overall->scores[i]);
+    luxir_hits_free(best);
+    luxir_hits_free(overall);
+    luxir_hits_free(whole);
+    luxir_query_free(q);
+  }
+  luxir_index_close(index);
+  lx_fixture_free(&big);
+}
+
 LX_TEST(test_search_columns) {
   lx_mem_reader r;
   luxir_index* index = open_index(&r);
@@ -175,7 +322,7 @@ LX_TEST(test_query_hints_through_c) {
   LX_REQUIRE(term != NULL && regex != NULL);
   LX_CHECK_EQ_INT(luxir_query_splits_by_doc_range(term), 1);
   LX_CHECK_EQ_INT(luxir_query_counts_without_postings(term), 1);
-  LX_CHECK_EQ_INT(luxir_query_splits_by_doc_range(regex), 0);
+  LX_CHECK_EQ_INT(luxir_query_splits_by_doc_range(regex), 1);
   LX_CHECK_EQ_INT(luxir_query_counts_without_postings(regex), 0);
   luxir_query_free(term);
   luxir_query_free(regex);
