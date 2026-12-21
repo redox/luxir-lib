@@ -76,8 +76,25 @@ image_arch() {
 
 image_ref() { echo "$DEV_IMAGE:$DEV_IMAGE_KEY-$(image_arch)"; }
 
+# The sources a build reads that a plain clone lacks: the submodules (upstream and its
+# own deps) and the ones upstream's deps/fetch_sources.sh clones (FastPFOR). Runs on the
+# host, which has the network and the git credentials. LX_FETCH_SOURCES=0 skips it
+# (offline, or tools/lx's own tests).
+ensure_sources() {
+  [[ ${LX_FETCH_SOURCES:-1} == 0 ]] && return 0
+  if [[ -z $(ls -A "$ROOT/upstream/deps/hpp-proto" 2>/dev/null) ]]; then
+    echo "lx: fetching submodules"
+    git -C "$ROOT" submodule update --init --recursive
+  fi
+  if [[ ! -d $ROOT/upstream/deps/FastPFOR/.git ]]; then
+    echo "lx: fetching upstream's pinned sources (deps/fetch_sources.sh)"
+    bash "$ROOT/upstream/deps/fetch_sources.sh" > /dev/null
+  fi
+}
+
 # Re-run this script inside the dev image, repo mounted at $CONTAINER_ROOT.
 run_in_image() {
+  ensure_sources
   local engine=${CONTAINER_ENGINE:-docker}
   local cache=${LUXIR_LIB_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/luxir-lib}
   mkdir -p "$cache/ccache" "$ROOT/build/home"
@@ -291,6 +308,7 @@ cmd_build() {
   [[ ${1:-} == -- ]] && shift
   require_native "$preset"
   native_preset "$preset" || in_image || run_in_image tools/lx build "$preset" -- "$@"
+  in_image || ensure_sources
   local dir log ec=0
   dir=$(preset_dir "$preset")
   log="$ROOT/build/$preset.log"

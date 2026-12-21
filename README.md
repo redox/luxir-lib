@@ -11,7 +11,8 @@ small public API in `include/luxir_lib/`.
 ```bash
 git clone --recurse-submodules <this repo>
 tools/lx check          # repository invariants (seconds)
-tools/lx build          # builds inside the upstream dev image (Docker)
+tools/lx build          # builds inside the upstream dev image (Docker); fills in missing
+                        # submodules and upstream's fetched sources (FastPFOR) first
 tools/lx test api       # public API tests
 ```
 

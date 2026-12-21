@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def lx(*args, **env_overrides):
-    env = dict(os.environ, CONTAINER_ENGINE="echo", **env_overrides)
+    env = dict(os.environ, CONTAINER_ENGINE="echo", LX_FETCH_SOURCES="0", **env_overrides)
     env.pop("LUXIR_LIB_IN_IMAGE", None)
     return subprocess.run(["/bin/bash", str(ROOT / "tools/lx"), *args], env=env,
                           capture_output=True, text=True)
@@ -66,7 +66,7 @@ class LxMacosTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home:
             (Path(home) / "vcpkg" / ".git").mkdir(parents=True)
             env = {k: v for k, v in os.environ.items() if k != "LX_VCPKG_ROOT"}
-            env.update(CONTAINER_ENGINE="echo", HOME=home, LX_HOST_OS="Darwin")
+            env.update(CONTAINER_ENGINE="echo", LX_FETCH_SOURCES="0", HOME=home, LX_HOST_OS="Darwin")
             r = subprocess.run(["/bin/bash", str(ROOT / "tools/lx"), "preset", "macos-dist"], env=env,
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -94,6 +94,48 @@ class LxMacosTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("sudo git clone https://github.com/microsoft/vcpkg.git /nonexistent/vcpkg", r.stdout)
         self.assertIn("sudo chown", r.stdout)
+
+
+@unittest.skipIf(Path("/opt/vcpkg/installed").exists(), "inside the dev image lx runs directly")
+class LxFreshCloneTest(unittest.TestCase):
+    """A clone made without --recurse-submodules, and without upstream's fetched sources."""
+
+    def git(self, *args, cwd):
+        subprocess.run(["git", "-c", "protocol.file.allow=always", "-c", "user.name=t", "-c", "user.email=t@t",
+                        *args], cwd=cwd, check=True, capture_output=True)
+
+    def test_build_fills_in_submodules_and_upstream_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            hpp, up, top = tmp / "hpp", tmp / "up", tmp / "top"
+            for repo in (hpp, up, top):
+                repo.mkdir()
+                self.git("init", "-q", cwd=repo)
+            (hpp / "proto.h").write_text("")
+            self.git("add", ".", cwd=hpp); self.git("commit", "-qm", "hpp", cwd=hpp)
+            (up / "deps").mkdir()
+            # Upstream's fetch script stands in for the FastPFOR clone.
+            (up / "deps/fetch_sources.sh").write_text(
+                "cd \"$(dirname \"$0\")\"; mkdir -p FastPFOR/.git; echo fetched > FastPFOR/marker\n")
+            self.git("submodule", "add", "-q", str(hpp), "deps/hpp-proto", cwd=up)
+            self.git("add", ".", cwd=up); self.git("commit", "-qm", "up", cwd=up)
+            for f in ("tools/lx", "sync/upstream.env"):
+                (top / f).parent.mkdir(parents=True, exist_ok=True)
+                (top / f).write_text((ROOT / f).read_text())
+            self.git("submodule", "add", "-q", str(up), "upstream", cwd=top)
+            self.git("add", ".", cwd=top); self.git("commit", "-qm", "top", cwd=top)
+            clone = tmp / "clone"
+            self.git("clone", "-q", str(top), str(clone), cwd=tmp)
+            env = dict(os.environ, CONTAINER_ENGINE="echo", LX_FETCH_SOURCES="1", GIT_CONFIG_COUNT="1",
+                       GIT_CONFIG_KEY_0="protocol.file.allow", GIT_CONFIG_VALUE_0="always",
+                       LUXIR_LIB_CACHE_DIR=str(tmp / "cache"))
+            env.pop("LUXIR_LIB_IN_IMAGE", None)
+            r = subprocess.run(["/bin/bash", str(clone / "tools/lx"), "build"], env=env,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue((clone / "upstream/deps/hpp-proto/proto.h").exists(), r.stdout + r.stderr)
+            self.assertEqual((clone / "upstream/deps/FastPFOR/marker").read_text(), "fetched\n")
+            self.assertIn("tools/lx build", r.stdout)
 
 
 if __name__ == "__main__":
