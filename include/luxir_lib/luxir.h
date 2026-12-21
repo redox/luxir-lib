@@ -93,6 +93,7 @@ typedef struct {
   const char* schema_json;    /* optional: {"fields":{"<column>":{<field def>}}} overrides */
   const char* temp_dir;       /* optional: spill directory; NULL = RAM */
   uint32_t memory_budget_mb;  /* 0 = 512; bounds ingestion, not the final merge */
+  uint32_t threads;           /* how many threads may run luxir_builder_add at once; 0 = 1 */
 } luxir_build_options;
 
 /* schema_json is owned by the builder and valid until luxir_builder_free. */
@@ -104,7 +105,9 @@ typedef struct {
 
 luxir_builder* luxir_builder_new(const struct ArrowSchema* schema, const luxir_build_options* options);
 /* Takes ownership of batch (released even on failure). A failed add spends the builder:
- * later adds and finish fail, so no index is written with part of a batch. */
+ * later adds and finish fail, so no index is written with part of a batch. Up to
+ * options->threads threads may add at once, each indexing its own batch; finish runs
+ * after every add has returned. */
 int luxir_builder_add(luxir_builder* builder, struct ArrowArray* batch);
 int luxir_builder_finish(luxir_builder* builder, const luxir_writer* out, luxir_build_info* info);
 void luxir_builder_free(luxir_builder* builder);

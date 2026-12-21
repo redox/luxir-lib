@@ -1,5 +1,6 @@
-// An IndexWriter with no LuxirNode, for luxir_builder: one task-arena slot, no
-// worker threads, a temporary RAM or filesystem directory.
+// An IndexWriter with no LuxirNode, for luxir_builder: a task arena with one slot per
+// thread that may submit at once and no worker threads, a temporary RAM or filesystem
+// directory.
 #pragma once
 
 #include <oneapi/tbb/task_arena.h>
@@ -23,7 +24,7 @@ struct UpdateRequest;
 namespace luxir_c {
 
 class NodeFreeWriter {
-  oneapi::tbb::task_arena arena{1, 1};
+  oneapi::tbb::task_arena arena;
   std::filesystem::path tempPath;  // empty: RAM
   std::unique_ptr<luxir::Directory> directory;
   std::unique_ptr<luxir::CommitSnapshotRegistry> snapshots;
@@ -34,7 +35,9 @@ class NodeFreeWriter {
 
 public:
   // schemaJson: upstream's schema format ({"fields":{...}}). tempDir empty: RAM.
-  NodeFreeWriter(std::string_view schemaJson, uint32_t memoryBudgetMb, const std::string& tempDir);
+  // threads: how many callers may submit at once (each runs its own batch's work).
+  NodeFreeWriter(std::string_view schemaJson, uint32_t memoryBudgetMb, const std::string& tempDir,
+                 uint32_t threads = 1);
   ~NodeFreeWriter();
   NodeFreeWriter(const NodeFreeWriter&) = delete;
   NodeFreeWriter& operator=(const NodeFreeWriter&) = delete;

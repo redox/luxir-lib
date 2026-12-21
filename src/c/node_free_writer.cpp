@@ -1,4 +1,4 @@
-// NodeFreeWriter (node_free_writer.h): IndexWriter on a one-slot arena, as the gate proved.
+// NodeFreeWriter (node_free_writer.h): IndexWriter on an arena of caller slots only.
 #include "node_free_writer.h"
 
 #include <omp.h>
@@ -51,7 +51,8 @@ std::atomic<uint64_t> nextTemp{0};
 
 }  // namespace
 
-NodeFreeWriter::NodeFreeWriter(std::string_view schemaJson, uint32_t memoryBudgetMb, const std::string& tempDir) {
+NodeFreeWriter::NodeFreeWriter(std::string_view schemaJson, uint32_t memoryBudgetMb, const std::string& tempDir,
+                               uint32_t threads) {
   omp_set_num_threads(1);
   luxir::initPlugins(luxir::addConfiguredPlugins);
   std::pmr::monotonic_buffer_resource mr;
@@ -76,7 +77,10 @@ NodeFreeWriter::NodeFreeWriter(std::string_view schemaJson, uint32_t memoryBudge
   luxir::IncarnationState::create(*directory);
   snapshots = std::make_unique<luxir::CommitSnapshotRegistry>(*directory);
   ramBudget = std::make_unique<luxir::IndexRamBudget>((int64_t)(memoryBudgetMb ? memoryBudgetMb : 512) << 20);
-  arena.initialize();
+  // Every slot is reserved for a calling thread, so the arena starts no worker: the
+  // update graph's parallel stages run on the threads that are submitting.
+  int slots = (int)std::max<uint32_t>(threads, 1);
+  arena.initialize(slots, (unsigned)slots);
   arena.execute([&] {
     writer = std::make_unique<luxir::IndexWriter>(*snapshots, schema, ramBudget.get(),
                                                   luxir::LogMergePolicy::DEFAULT_MERGE_FACTOR, std::string{}, &arena);

@@ -1,5 +1,7 @@
 // luxir_builder_*: Arrow batches to one index file (a bundle, bundle.h), with no LuxirNode.
+#include <atomic>
 #include <memory_resource>
+#include <mutex>
 #include <vector>
 
 #include "arrow_rows.h"
@@ -45,14 +47,21 @@ struct luxir_builder {
   std::string schemaJson;
   std::unique_ptr<OwnedSchema> schema;
   std::unique_ptr<NodeFreeWriter> writer;
-  uint64_t numDocs = 0;
-  bool hasData = false;  // some row had a value besides its row key
+  std::atomic<uint64_t> numDocs = 0;
+  std::atomic<bool> hasData = false;  // some row had a value besides its row key
+  // Adds may run on several threads at once (options->threads).
+  mutable std::mutex mutex;
   bool finished = false;
   std::string failed;  // why an add failed: its rows may be half indexed, so the builder is spent
 
   void usable() const {
+    const std::lock_guard lock(mutex);
     if (finished) throw Error{LUXIR_E_INVALID_ARGUMENT, "builder is finished"};
     if (!failed.empty()) throw Error{LUXIR_E_INVALID_ARGUMENT, "builder failed earlier: " + failed};
+  }
+  void fail(std::string why) {
+    const std::lock_guard lock(mutex);
+    if (failed.empty()) failed = std::move(why);
   }
 };
 
@@ -66,7 +75,8 @@ extern "C" luxir_builder* luxir_builder_new(const struct ArrowSchema* schema, co
     b->schemaJson = deriveSchemaJson(*schema, b->rowKey, options->schema_json != nullptr ? options->schema_json : "");
     b->schema = std::make_unique<OwnedSchema>(*schema);
     b->writer = std::make_unique<NodeFreeWriter>(b->schemaJson, options->memory_budget_mb,
-                                                 options->temp_dir != nullptr ? options->temp_dir : "");
+                                                 options->temp_dir != nullptr ? options->temp_dir : "",
+                                                 options->threads);
     return b.release();
   });
 }
@@ -92,18 +102,19 @@ extern "C" int luxir_builder_add(luxir_builder* builder, struct ArrowArray* batc
         std::pmr::monotonic_buffer_resource mr;
         auto* request = luxir::api::build::allocMessage<luxir::api::UpdateRequest>(mr);
         appendRows(builder->schema->schema, chunk, builder->rowKey, *request, mr);
-        for (const auto& doc : request->docs) builder->hasData |= doc.fields.size() > 1;
+        for (const auto& doc : request->docs)
+          if (doc.fields.size() > 1) builder->hasData.store(true, std::memory_order_relaxed);
         builder->writer->submit(*request);
         builder->numDocs += (uint64_t)chunk.length;
       }
     } catch (const Error& e) {
-      builder->failed = e.message;
+      builder->fail(e.message);
       throw;
     } catch (const std::exception& e) {
-      builder->failed = e.what();
+      builder->fail(e.what());
       throw;
     } catch (...) {
-      builder->failed = "unknown error";
+      builder->fail("unknown error");
       throw;
     }
     return LUXIR_OK;
@@ -116,7 +127,10 @@ extern "C" int luxir_builder_finish(luxir_builder* builder, const luxir_writer* 
     requireArg(out, "out");
     if (out->write == nullptr) throw Error{LUXIR_E_INVALID_ARGUMENT, "out->write is NULL"};
     builder->usable();
-    builder->finished = true;
+    {
+      const std::lock_guard lock(builder->mutex);
+      builder->finished = true;
+    }
     if (info != nullptr) *info = {builder->numDocs, 0, builder->schemaJson.c_str()};
     if (!builder->hasData) return LUXIR_NO_DATA;
     builder->writer->finish();

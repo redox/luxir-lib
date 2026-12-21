@@ -100,8 +100,11 @@ reads no postings. The `luxir_hits` arrays belong to the caller until
 - Every call runs on the calling thread and starts no thread, with one exception: the
   first build starts one idle engine thread that the process keeps.
 - A `luxir_index` and a `luxir_query` may be used from several threads at once, so
-  `luxir_reader.read` is called concurrently and must be thread-safe. A builder is used
-  by one thread at a time.
+  `luxir_reader.read` is called concurrently and must be thread-safe.
+- A builder takes up to `luxir_build_options.threads` (default 1) concurrent
+  `luxir_builder_add` calls, each indexing its batch on its own thread: that is how
+  one large file builds on several cores. `luxir_builder_finish` runs once every add
+  has returned, and merges on the calling thread alone.
 - The last error is per thread: `luxir_last_error_code()` and
   `luxir_last_error_message()` describe the calling thread's last failed call.
 - On macOS, Accelerate (vector math) runs its own threads; `VECLIB_MAXIMUM_THREADS=1`

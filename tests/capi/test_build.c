@@ -1,5 +1,6 @@
 /* luxir_builder_*: Arrow batches in, one index file out through a luxir_writer. */
 #include <dirent.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -201,6 +202,49 @@ LX_TEST(test_build_final_merge_may_exceed_the_budget) {
   luxir_build_info info = {0};
   LX_CHECK_STATUS(luxir_builder_finish(b, &w.writer, &info), LUXIR_OK);
   LX_CHECK_EQ_INT(info.num_docs, 200000);
+  luxir_builder_free(b);
+  lx_mem_writer_free(&w);
+}
+
+static long long count_in(const lx_mem_writer* w, const char* schema_json, const char* query_json,
+                          uint64_t* first_key);
+
+struct add_job {
+  luxir_builder* builder;
+  uint64_t start;
+  int rc;
+};
+
+/* Five batches of 10000 rows from start. */
+static void* add_five(void* arg) {
+  struct add_job* job = arg;
+  job->rc = LUXIR_OK;
+  for (int i = 0; i < 5 && job->rc == LUXIR_OK; i++) job->rc = add_rows(job->builder, job->start + (uint64_t)i * 10000, 10000, 0);
+  return NULL;
+}
+
+/* With options->threads, that many threads may add to one builder at once. */
+LX_TEST(test_build_concurrent_adds) {
+  luxir_build_options options = {.row_key_column = "rid", .threads = 4};
+  luxir_builder* b = new_builder(&options);
+  LX_REQUIRE(b != NULL);
+  struct add_job jobs[4];
+  pthread_t threads[4];
+  for (int t = 0; t < 4; t++) {
+    jobs[t] = (struct add_job){b, (uint64_t)t * 100000, 0};
+    pthread_create(&threads[t], NULL, add_five, &jobs[t]);
+  }
+  for (int t = 0; t < 4; t++) pthread_join(threads[t], NULL);
+  for (int t = 0; t < 4; t++) LX_CHECK_STATUS(jobs[t].rc, LUXIR_OK);
+  lx_mem_writer w;
+  lx_mem_writer_init(&w);
+  luxir_build_info info = {0};
+  LX_CHECK_STATUS(luxir_builder_finish(b, &w.writer, &info), LUXIR_OK);
+  LX_CHECK_EQ_INT(info.num_docs, 200000);
+  uint64_t first = 0;
+  LX_CHECK_EQ_INT(count_in(&w, info.schema_json, "{\"all\":true}", NULL), 200000);
+  LX_CHECK_EQ_INT(count_in(&w, info.schema_json, "{\"match\":{\"title\":\"340123\"}}", &first), 1);
+  LX_CHECK_EQ_INT(first, 340123);
   luxir_builder_free(b);
   lx_mem_writer_free(&w);
 }
