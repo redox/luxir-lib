@@ -252,6 +252,17 @@ test_capi_consumer() {
   echo "lx: test capi-consumer OK"
 }
 
+# What a failed vcpkg install says: its error lines, the tail of each failed port's
+# build log, then the end of the log (vcpkg ends with its manifest, not the error).
+setup_failure() {
+  local log=$1 port
+  grep -E "^error:|error: building|CMake Error|failed with|Could not|Failed to" "$log" | head -20
+  grep -A3 "See logs for more information" "$log" | grep -oE "/[^ ]+\.log" | sort -u | while read -r port; do
+    echo "--- $port"; tail -30 "$port" 2>/dev/null
+  done
+  echo "--- tail of $log"; tail -15 "$log"
+}
+
 # The release tarball of the installed C archive, after its consumer tests pass.
 cmd_dist() {
   local preset=${1:-}
@@ -386,7 +397,7 @@ cmd_setup() {
   mkdir -p "$ROOT/build"
   echo "lx: installing the macos-dist dependencies (log: build/setup.log)"
   LUXIR_DEPS_VARIANTS=native-release "$ROOT/upstream/deps/make_deps.sh" "$root" >| "$ROOT/build/setup.log" 2>&1 \
-    || { tail -40 "$ROOT/build/setup.log"; echo "lx: setup failed (full log: build/setup.log)"; return 1; }
+    || { setup_failure "$ROOT/build/setup.log"; echo "lx: setup failed (full log: build/setup.log)"; return 1; }
   echo "lx: setup OK"
 }
 
