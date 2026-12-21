@@ -1,8 +1,7 @@
 # Architecture
 
 luxir-lib builds upstream luxir's engine from unmodified sources and wraps it in a small
-library API. This page explains the mechanics; the design rationale and rejected
-alternatives are in [the design spec](superpowers/specs/2026-12-20-luxir-lib-design.md).
+library API. This page explains the mechanics and the reasons for them.
 
 ## Build: upstream is the project, luxir-lib is injected
 
