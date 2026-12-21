@@ -69,7 +69,24 @@ typedef struct {
 } lx_mem_reader;
 void lx_mem_reader_init(lx_mem_reader* r, const void* data, size_t size);
 
+/* The search fixture: 2000 rows, rid = 1000 + i (u64), title "round <i>" when
+ * i % 10 == 0 else "plain <i>", tag "odd"/"even" by i, pos = i (u64). Built once per
+ * process through the C builder. */
+typedef struct {
+  uint8_t* data;
+  size_t size;
+  char* schema_json;
+} lx_index_fixture;
+const lx_index_fixture* lx_search_fixture(void);
+/* The same rows, n of them, into out (freed with lx_fixture_free). */
+void lx_build_fixture(size_t n, lx_index_fixture* out);
+void lx_fixture_free(lx_index_fixture* f);
+/* Opens f through r (initialized here over f's bytes); r must outlive the index. */
+luxir_index* lx_open_fixture(const lx_index_fixture* f, lx_mem_reader* r);
+
 /* Threads of this process. */
 int lx_thread_count(void);
+/* lx_thread_count once it is at most expected, or after about a second. */
+int lx_thread_count_settled(int expected);
 
 #endif

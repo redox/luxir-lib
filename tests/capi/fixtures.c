@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
@@ -294,9 +295,96 @@ int lx_thread_count(void) {
   if (dir == NULL) return -1;
   int count = 0;
   struct dirent* e;
-  while ((e = readdir(dir)) != NULL)
-    if (e->d_name[0] != '.') count++;
+  while ((e = readdir(dir)) != NULL) {
+    if (e->d_name[0] == '.') continue;
+    /* jemalloc's background threads: the test binaries link jemalloc, the shipped
+     * archive does not, and jemalloc starts them as more threads allocate. */
+    char path[320], name[32] = {0};
+    snprintf(path, sizeof path, "/proc/self/task/%s/comm", e->d_name);
+    FILE* f = fopen(path, "r");
+    if (f != NULL) {
+      if (fgets(name, sizeof name, f) == NULL) name[0] = 0;
+      fclose(f);
+    }
+    if (strncmp(name, "jemalloc_bg_thd", 15) != 0) count++;
+  }
   closedir(dir);
   return count;
 #endif
+}
+
+static lx_index_fixture search_fixture;
+
+void lx_build_fixture(size_t N, lx_index_fixture* out) {
+  uint64_t* rids = calloc(N, sizeof *rids);
+  uint64_t* pos = calloc(N, sizeof *pos);
+  char (*text)[32] = calloc(N, sizeof *text);
+  const char** titles = calloc(N, sizeof *titles);
+  const char** tags = calloc(N, sizeof *tags);
+  for (size_t i = 0; i < N; i++) {
+    rids[i] = 1000 + i;
+    pos[i] = i;
+    snprintf(text[i], sizeof text[i], "%s %zu", i % 10 == 0 ? "round" : "plain", i);
+    titles[i] = text[i];
+    tags[i] = i % 2 ? "odd" : "even";
+  }
+  lx_columns cols = {0};
+  lx_columns_add(&cols, lx_col_u64("rid", rids, N));
+  lx_columns_add(&cols, lx_col_utf8("title", titles, N));
+  lx_columns_add(&cols, lx_col_utf8("tag", tags, N));
+  lx_columns_add(&cols, lx_col_u64("pos", pos, N));
+  struct ArrowSchema schema;
+  struct ArrowArray batch;
+  lx_batch_export(&cols, &schema, &batch);
+  luxir_build_options options = {.row_key_column = "rid"};
+  luxir_builder* b = luxir_builder_new(&schema, &options);
+  schema.release(&schema);
+  if (b == NULL) {
+    fprintf(stderr, "lx_build_fixture: %s\n", luxir_last_error_message());
+    abort();
+  }
+  lx_mem_writer w;
+  lx_mem_writer_init(&w);
+  luxir_build_info info = {0};
+  if (luxir_builder_add(b, &batch) != LUXIR_OK || luxir_builder_finish(b, &w.writer, &info) != LUXIR_OK) {
+    fprintf(stderr, "lx_build_fixture: %s\n", luxir_last_error_message());
+    abort();
+  }
+  out->schema_json = strdup(info.schema_json);
+  luxir_builder_free(b);
+  out->data = w.data; /* owned by out */
+  out->size = w.size;
+  free(rids);
+  free(pos);
+  free(text);
+  free(titles);
+  free(tags);
+}
+
+void lx_fixture_free(lx_index_fixture* f) {
+  free(f->data);
+  free(f->schema_json);
+  memset(f, 0, sizeof *f);
+}
+
+const lx_index_fixture* lx_search_fixture(void) {
+  if (search_fixture.data == NULL) lx_build_fixture(2000, &search_fixture);
+  return &search_fixture;
+}
+
+luxir_index* lx_open_fixture(const lx_index_fixture* f, lx_mem_reader* r) {
+  lx_mem_reader_init(r, f->data, f->size);
+  return luxir_index_open(&r->reader);
+}
+
+int lx_thread_count_settled(int expected) {
+  /* An exiting thread can linger in /proc briefly after pthread_join returns, and a
+   * new jemalloc thread carries its parent's name until it renames itself. */
+  int n = lx_thread_count();
+  for (int i = 0; i < 100 && n > expected; i++) {
+    struct timespec pause = {0, 10 * 1000 * 1000};
+    nanosleep(&pause, NULL);
+    n = lx_thread_count();
+  }
+  return n;
 }

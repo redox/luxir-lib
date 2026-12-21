@@ -104,7 +104,7 @@ extern "C" int luxir_builder_finish(luxir_builder* builder, const luxir_writer* 
     if (!builder->hasData) return LUXIR_NO_DATA;
     builder->writer->finish();
     uint64_t bytes = 0;
-    writeBundle(builder->writer->dir(), *builder->writer->snapshot(), [&](const void* data, size_t len) {
+    writeBundle(builder->writer->dir(), *builder->writer->snapshot(), builder->rowKey, [&](const void* data, size_t len) {
       if (int rc = out->write(out->ctx, data, len); rc != 0)
         throw Error{LUXIR_E_IO, "write callback returned " + std::to_string(rc)};
       bytes += len;

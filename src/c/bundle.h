@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace luxir {
@@ -44,11 +45,12 @@ struct BundleFooter {
   std::string engineVersion;
   std::vector<std::byte> manifest;
   std::string schemaFile;
+  std::string rowKey;  // the column search returns as each hit's row key
   std::vector<Component> components;
 };
 
 // Streams every file the snapshot names, then the footer and trailer, to sink.
-void writeBundle(luxir::Directory& dir, const luxir::CommitSnapshot& snapshot,
+void writeBundle(luxir::Directory& dir, const luxir::CommitSnapshot& snapshot, std::string_view rowKey,
                  const std::function<void(const void*, size_t)>& sink);
 
 // One tail read of min(size, 64 KiB), a second only for a larger footer. Throws
@@ -69,7 +71,8 @@ public:
   ReadSession& operator=(const ReadSession&) = delete;
 };
 
-// A reader over the bundle; it keeps its directory (and read) alive.
-std::shared_ptr<luxir::IndexReader> openBundle(ReadFn read, uint64_t size);
+// A reader over the bundle; it keeps its directory (and read) alive. footer, when
+// given, receives the bundle's footer.
+std::shared_ptr<luxir::IndexReader> openBundle(ReadFn read, uint64_t size, BundleFooter* footer = nullptr);
 
 }  // namespace luxir_c

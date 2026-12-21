@@ -56,7 +56,7 @@ std::vector<std::byte> buildBundle(int docs = DOCS) {
   writer.submit(*request);
   writer.finish();
   std::vector<std::byte> out;
-  luxir_c::writeBundle(writer.dir(), *writer.snapshot(), [&](const void* data, size_t len) {
+  luxir_c::writeBundle(writer.dir(), *writer.snapshot(), "id", [&](const void* data, size_t len) {
     auto* p = (const std::byte*)data;
     out.insert(out.end(), p, p + len);
   });

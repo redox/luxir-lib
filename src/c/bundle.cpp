@@ -131,7 +131,7 @@ ReadSession::~ReadSession() = default;
 
 std::string engineVersion() { return LUXIR_C_VERSION; }
 
-void writeBundle(luxir::Directory& dir, const luxir::CommitSnapshot& snapshot,
+void writeBundle(luxir::Directory& dir, const luxir::CommitSnapshot& snapshot, std::string_view rowKey,
                  const std::function<void(const void*, size_t)>& sink) {
   std::pmr::monotonic_buffer_resource arena;
   auto info = luxir::Manifest::decode(snapshot.bytes, arena);
@@ -157,6 +157,7 @@ void writeBundle(luxir::Directory& dir, const luxir::CommitSnapshot& snapshot,
   putStr(footer, engineVersion());
   putStr(footer, std::string_view((const char*)snapshot.bytes->data(), snapshot.bytes->size()));
   putStr(footer, info.schema_file.name);
+  putStr(footer, rowKey);
   putU32(footer, (uint32_t)components.size());
   for (const auto& c : components) {
     putStr(footer, c.name);
@@ -210,6 +211,7 @@ BundleFooter readFooter(const ReadFn& read, uint64_t size) {
   out.manifest.resize(manifest.size());
   std::memcpy(out.manifest.data(), manifest.data(), manifest.size());
   out.schemaFile = in.str();
+  out.rowKey = in.str();
   uint32_t n = in.u32();
   for (uint32_t i = 0; i < n; i++) {
     Component c;
@@ -223,8 +225,9 @@ BundleFooter readFooter(const ReadFn& read, uint64_t size) {
   return out;
 }
 
-std::shared_ptr<luxir::IndexReader> openBundle(ReadFn read, uint64_t size) {
+std::shared_ptr<luxir::IndexReader> openBundle(ReadFn read, uint64_t size, BundleFooter* footerOut) {
   auto footer = readFooter(read, size);
+  if (footerOut != nullptr) *footerOut = footer;
   auto opened = std::make_shared<OpenedBundle>();
   auto bundle = std::make_shared<BundleDirectory>(read, footer.components);
   auto storage = cacheStorage();
