@@ -34,7 +34,9 @@ function(luxir_lib_prelink name)
   target_link_libraries(${name}_prelinked PRIVATE ${PRELINK_LINK})
   set_target_properties(${name}_prelinked PROPERTIES
     LINKER_LANGUAGE CXX
-    RULE_LAUNCH_LINK "python3 ${LUXIR_LIB_ROOT}/tools/prelink/prelink.py --platform ${platform} --header ${header} --archive ${archive} ${runtime} --")
+    RULE_LAUNCH_LINK "python3 ${LUXIR_LIB_ROOT}/tools/prelink/prelink.py --platform ${platform} --header ${header} --archive ${archive} ${runtime} --"
+    # The launcher's inputs: a new script or export list relinks the archive.
+    LINK_DEPENDS "${LUXIR_LIB_ROOT}/tools/prelink/prelink.py;${header}")
 endfunction()
 
 # Install component <component> for the archive luxir_lib_prelink(<name>) writes: the
@@ -45,7 +47,9 @@ function(luxir_lib_install_c_archive name)
   cmake_parse_arguments(C "" "HEADER;COMPONENT;VERSION" "" ${ARGN})
   set(archive "${CMAKE_BINARY_DIR}/luxir_c/lib${name}.a")
   if(APPLE)
-    set(LUXIR_C_SYSTEM_LIBS "-framework Accelerate")
+    # Accelerate (vector math), CoreFoundation and Security (curl, time zones),
+    # SystemConfiguration (curl's proxy lookup), libiconv: all part of macOS.
+    set(LUXIR_C_SYSTEM_LIBS "-framework Accelerate;-framework CoreFoundation;-framework Security;-framework SystemConfiguration;iconv")
   else()
     set(LUXIR_C_SYSTEM_LIBS "m;pthread;dl")
   endif()

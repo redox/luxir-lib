@@ -5,6 +5,8 @@
 src/luxir/main.cpp  # process entry point of the luxir server binary
 src/luxir/luxir_main.cpp  # server process wiring: CLI, listeners, signal handling
 src/luxir/luxir_main.h  # declares the server entry point and banner only
+src/luxir/util/SystemdNotify.cpp  # systemd readiness for the server process (luxir_main.cpp only); Linux-only sockets, does not build on macOS
+src/luxir/util/SystemdNotify.h  # declares SystemdNotify.cpp
 src/luxir/server/GRPCServer.cpp  # gRPC transport
 src/luxir/server/GRPCServer.h  # gRPC transport
 src/luxir/server/HttpServer.cpp  # HTTP/JSON transport (Boost.Beast)

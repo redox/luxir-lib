@@ -141,6 +141,12 @@ class PrelinkTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             prelink.ununique(str(path))
 
+    def test_defined_globals_skips_gcc_omp_critical_locks(self):
+        # GCC emits a named `omp critical` lock as a common that ld64 -r cannot localize;
+        # it is private extern, so no dylib exports it.
+        macho = "0000000000000008 C _.gomp_critical_user_faiss_omp_exception\n0000000000000010 T _luxir_open\n"
+        self.assertEqual(check_archive.defined_globals(macho, macho=True), {"luxir_open"})
+
     def test_defined_globals_parses_both_formats(self):
         gnu = ("\nall.o:\n0000000000000c90 T luxir_open\n0000000000000000 u _ZNSs4nposE\n"
                "                 U malloc\n")

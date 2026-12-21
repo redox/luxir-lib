@@ -27,6 +27,10 @@ def defined_globals(nm_output, macho=False):
             continue
         if macho and name.startswith("_"):
             name = name[1:]
+        # GCC's lock for a named `omp critical` (faiss): a private-extern common that
+        # ld64 -r cannot localize. No dylib exports it; clang's are named *.var.
+        if macho and kind == "C" and name.startswith(".gomp_critical_user_"):
+            continue
         names.add(name)
     return names
 
