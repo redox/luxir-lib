@@ -17,3 +17,11 @@ target_include_directories(luxir_lib_c
   PUBLIC "${LUXIR_LIB_ROOT}/include"
   PRIVATE "${CMAKE_BINARY_DIR}/luxir_c" "${CMAKE_BINARY_DIR}/protos")
 target_link_libraries(luxir_lib_c PUBLIC luxir_lib_engine)
+
+# The shipped C archive: libluxir_c.a from luxir_lib_c and the whole engine, with only the
+# header's functions global (tools/lx test capi-consumer; never built with jemalloc).
+if(NOT LUXIR_JEMALLOC)
+  luxir_lib_prelink(luxir_c HEADER include/luxir_lib/luxir.h LINK luxir_lib_c)
+  luxir_lib_install_c_archive(luxir_c HEADER include/luxir_lib/luxir.h COMPONENT luxir_c
+    VERSION "${LUXIR_C_LIB_VERSION}")
+endif()

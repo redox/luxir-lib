@@ -101,8 +101,8 @@ jobs:
           path: ${{ steps.setup.outputs.cache-dir }}/ccache
           key: ccache-parity-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
 
-  # The prelinked C archive: built from the engine, then linked by clang from C into a
-  # PIE executable and a dlopen()ed shared library (tools/lx test gate).
+  # libluxir_c.a: the C ABI prelinked with the engine, installed, then consumed by clang:
+  # the whole C suite, a C++ host and a dlopen()ed library (tools/lx test capi-consumer).
   c-archive:
     needs: drift
     runs-on: ${{ matrix.os }}
@@ -148,7 +148,7 @@ jobs:
         if: runner.os == 'macOS'
         uses: ./.github/actions/setup-macos
       - name: tools/lx build ${{ matrix.preset }}
-        run: tools/lx build "$PRESET" -- --target luxir_gate_prelinked
+        run: tools/lx build "$PRESET" -- --target luxir_c_prelinked
       - name: Save the PIC builds
         if: always() && runner.os == 'Linux' && steps.pic-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -163,8 +163,8 @@ jobs:
         with:
           path: ~/.cache/vcpkg/archives
           key: vcpkg-macos-${{ hashFiles('upstream/deps/vcpkg.json', 'upstream/deps/triplets/**', 'upstream/deps/ports/**') }}-${{ github.run_id }}
-      - name: tools/lx test gate --preset ${{ matrix.preset }}
-        run: tools/lx test gate --preset "$PRESET"
+      - name: tools/lx test capi-consumer --preset ${{ matrix.preset }}
+        run: tools/lx test capi-consumer --preset "$PRESET"
       - name: Save ccache (Linux)
         if: always() && github.event_name == 'push' && runner.os == 'Linux'
         uses: actions/cache/save@v4

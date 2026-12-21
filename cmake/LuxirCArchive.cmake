@@ -36,3 +36,30 @@ function(luxir_lib_prelink name)
     LINKER_LANGUAGE CXX
     RULE_LAUNCH_LINK "python3 ${LUXIR_LIB_ROOT}/tools/prelink/prelink.py --platform ${platform} --header ${header} --archive ${archive} ${runtime} --")
 endfunction()
+
+# Install component <component> for the archive luxir_lib_prelink(<name>) writes: the
+# header, lib<name>.a, a package config defining luxir_lib::c, LICENSE and NOTICE.
+# Excluded from a plain install: cmake --install <dir> --component <component> after
+# building <name>_prelinked (tools/lx test capi-consumer).
+function(luxir_lib_install_c_archive name)
+  cmake_parse_arguments(C "" "HEADER;COMPONENT;VERSION" "" ${ARGN})
+  set(archive "${CMAKE_BINARY_DIR}/luxir_c/lib${name}.a")
+  if(APPLE)
+    set(LUXIR_C_SYSTEM_LIBS "-framework Accelerate")
+  else()
+    set(LUXIR_C_SYSTEM_LIBS "m;pthread;dl")
+  endif()
+  set(LUXIR_C_ARCHIVE_NAME "lib${name}.a")
+  set(LUXIR_C_VERSION "${C_VERSION}")
+  set(pkg "${CMAKE_BINARY_DIR}/luxir_c/package")
+  configure_file("${LUXIR_LIB_ROOT}/cmake/luxir_cConfig.cmake.in" "${pkg}/luxir_cConfig.cmake" @ONLY)
+  include(CMakePackageConfigHelpers)
+  write_basic_package_version_file("${pkg}/luxir_cConfigVersion.cmake" VERSION "${C_VERSION}"
+    COMPATIBILITY SameMinorVersion)
+  install(FILES "${LUXIR_LIB_ROOT}/${C_HEADER}" DESTINATION include/luxir_lib COMPONENT ${C_COMPONENT} EXCLUDE_FROM_ALL)
+  install(FILES "${archive}" DESTINATION lib COMPONENT ${C_COMPONENT} EXCLUDE_FROM_ALL)
+  install(FILES "${pkg}/luxir_cConfig.cmake" "${pkg}/luxir_cConfigVersion.cmake"
+    DESTINATION lib/cmake/luxir_c COMPONENT ${C_COMPONENT} EXCLUDE_FROM_ALL)
+  install(FILES "${LUXIR_LIB_ROOT}/LICENSE" "${LUXIR_LIB_ROOT}/NOTICE"
+    DESTINATION share/luxir_lib COMPONENT ${C_COMPONENT} EXCLUDE_FROM_ALL)
+endfunction()

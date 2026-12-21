@@ -2,6 +2,7 @@
 engine, so the docker command it would run is printed instead of executed."""
 import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -54,10 +55,29 @@ class LxPresetTest(unittest.TestCase):
 
 class LxMacosTest(unittest.TestCase):
     def test_darwin_macos_dist_preset(self):
-        r = lx("preset", "macos-dist", LX_HOST_OS="Darwin")
+        r = lx("preset", "macos-dist", LX_HOST_OS="Darwin", LX_VCPKG_ROOT="/x/vcpkg")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "macos-release -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF "
-                         "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized")
+                         "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized "
+                         "-DCMAKE_TOOLCHAIN_FILE=/x/vcpkg/scripts/buildsystems/vcpkg.cmake "
+                         "-DVCPKG_INSTALLED_DIR=/x/vcpkg/installed-native-release")
+
+    def test_vcpkg_in_home_is_found(self):
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home) / "vcpkg" / ".git").mkdir(parents=True)
+            env = {k: v for k, v in os.environ.items() if k != "LX_VCPKG_ROOT"}
+            env.update(CONTAINER_ENGINE="echo", HOME=home, LX_HOST_OS="Darwin")
+            r = subprocess.run(["/bin/bash", str(ROOT / "tools/lx"), "preset", "macos-dist"], env=env,
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(f"-DCMAKE_TOOLCHAIN_FILE={home}/vcpkg/scripts/buildsystems/vcpkg.cmake", r.stdout)
+
+    def test_setup_names_the_baseline_checkout(self):
+        with tempfile.TemporaryDirectory() as root:
+            subprocess.run(["git", "init", "-q", root], check=True)
+            r = lx("setup", LX_HOST_OS="Darwin", LX_VCPKG_ROOT=root)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn(f"git -C {root} checkout --detach", r.stdout)
 
     def test_macos_dist_needs_macos(self):
         r = lx("build", "macos-dist", LX_HOST_OS="Linux")
