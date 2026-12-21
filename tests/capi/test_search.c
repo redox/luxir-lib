@@ -324,6 +324,9 @@ LX_TEST(test_query_hints_through_c) {
   LX_CHECK_EQ_INT(luxir_query_counts_without_postings(term), 1);
   LX_CHECK_EQ_INT(luxir_query_splits_by_doc_range(regex), 1);
   LX_CHECK_EQ_INT(luxir_query_counts_without_postings(regex), 0);
+  LX_CHECK_EQ_INT(luxir_query_expands_terms(term), 0);
+  LX_CHECK_EQ_INT(luxir_query_expands_terms(regex), 1);
+  LX_CHECK(luxir_query_expands_terms(NULL) < 0);
   luxir_query_free(term);
   luxir_query_free(regex);
 }

@@ -133,6 +133,10 @@ luxir_query* luxir_query_prepare(const char* schema_json, const char* query_json
 /* 1, 0, or < 0 on error. */
 int luxir_query_splits_by_doc_range(const luxir_query* query);
 int luxir_query_counts_without_postings(const luxir_query* query);
+/* Whether it walks a term dictionary (prefix, wildcard, regex, fuzzy, a fuzzy or
+   case-insensitive match, a string range): every search or count repeats the walk,
+   whatever its doc range, so a split of it pays the walk once per range. */
+int luxir_query_expands_terms(const luxir_query* query);
 void luxir_query_free(luxir_query* query);
 
 /* ---- search and count ---- */

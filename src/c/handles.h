@@ -31,7 +31,7 @@ struct luxir_query {
   std::string json;  // what wire's views point into
   std::pmr::monotonic_buffer_resource mr;
   luxir::api::Query* wire = nullptr;
-  bool splits = false, counts = false, knn = false;
+  bool splits = false, counts = false, expands = false, knn = false;
 };
 
 namespace luxir_c {

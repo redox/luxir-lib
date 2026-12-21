@@ -83,8 +83,10 @@ the derived schema, which queries are prepared against.
 - `doc_begin`/`doc_end`: a range of doc ids (`0` to `num_docs`), to split one index
   across workers; `luxir_query_splits_by_doc_range` says whether a query gives the same
   results that way (term, phrase, phrase prefix, match-all, regex, wildcard, fuzzy,
-  prefix, and booleans of those). A regex, wildcard, fuzzy or prefix query scans the
-  term dictionary in every range, so its splits divide only the walk over its matches;
+  prefix, and booleans of those). `luxir_query_expands_terms` says whether a query
+  walks the term dictionary (regex, wildcard, fuzzy, prefix, a fuzzy or case-insensitive
+  match, a string range): every range repeats that walk, so its splits divide only the
+  walk over its matches;
 - `columns`: column values to return beside the row keys (`LUXIR_INT64` for integers,
   dates and booleans, `LUXIR_DOUBLE` for floats);
 - `ef_search`: kNN search width (IVF lists probed; 0 = the engine's choice). kNN needs
@@ -93,6 +95,14 @@ the derived schema, which queries are prepared against.
 Doc order is the index's order, not the order rows were added in: flushes and the final
 merge may reorder documents. A caller that needs a row's position stores it in a column
 and asks for it in `columns`.
+
+Splitting a query that expands terms pays off only while each range has many matches
+to walk: the dictionary walk runs on every thread at once and is the floor of the wall
+time. Measured on 1M documents (Apple M-series, ranges on concurrent threads), a regex
+matching 956k documents took 24 ms whole and 10 ms as 8 ranges, but 17 ms as 14, once
+ranges ran on the efficiency cores; its count went from 11 ms to 8 at best. Split such
+a query only when it reads many postings (a count of it barely gains), and into at most
+as many ranges as performance cores.
 
 `luxir_count` counts matches; `luxir_query_counts_without_postings` says when that
 reads no postings. The `luxir_hits` arrays belong to the caller until

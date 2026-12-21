@@ -78,6 +78,9 @@ extern "C" luxir_query* luxir_query_prepare(const char* schema_json, const char*
     google::protobuf::Arena arena;
     auto* lowered = lowerQuery(*q->wire, *schema, nullptr, pool, arena);
     q->splits = splitsByDocRange(*q->wire);
+    q->expands = expandsTerms(*q->wire, [&](const luxir::api::Query& leaf) -> const luxir::Query* {
+      return lowerQuery(leaf, *schema, nullptr, pool, arena);
+    });
     q->counts = countsWithoutPostings(lowered);
     q->knn = lowered != nullptr && lowered->getKind() == luxir::QueryKind::KNN;
     return q.release();
@@ -88,6 +91,13 @@ extern "C" int luxir_query_splits_by_doc_range(const luxir_query* query) {
   return guard([&] {
     requireArg(query, "query");
     return query->splits ? 1 : 0;
+  });
+}
+
+extern "C" int luxir_query_expands_terms(const luxir_query* query) {
+  return guard([&] {
+    requireArg(query, "query");
+    return query->expands ? 1 : 0;
   });
 }
 
