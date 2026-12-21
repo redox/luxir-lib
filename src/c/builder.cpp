@@ -48,6 +48,12 @@ struct luxir_builder {
   uint64_t numDocs = 0;
   bool hasData = false;  // some row had a value besides its row key
   bool finished = false;
+  std::string failed;  // why an add failed: its rows may be half indexed, so the builder is spent
+
+  void usable() const {
+    if (finished) throw Error{LUXIR_E_INVALID_ARGUMENT, "builder is finished"};
+    if (!failed.empty()) throw Error{LUXIR_E_INVALID_ARGUMENT, "builder failed earlier: " + failed};
+  }
 };
 
 extern "C" luxir_builder* luxir_builder_new(const struct ArrowSchema* schema, const luxir_build_options* options) {
@@ -77,17 +83,28 @@ extern "C" int luxir_builder_add(luxir_builder* builder, struct ArrowArray* batc
     requireArg(builder, "builder");
     requireArg(batch, "batch");
     if (batch->release == nullptr) throw Error{LUXIR_E_INVALID_ARGUMENT, "batch is released"};
-    if (builder->finished) throw Error{LUXIR_E_INVALID_ARGUMENT, "builder is finished"};
-    for (int64_t start = 0; start < batch->length; start += CHUNK_ROWS) {
-      ArrowArray chunk = *batch;
-      chunk.offset = batch->offset + start;
-      chunk.length = std::min(CHUNK_ROWS, batch->length - start);
-      std::pmr::monotonic_buffer_resource mr;
-      auto* request = luxir::api::build::allocMessage<luxir::api::UpdateRequest>(mr);
-      appendRows(builder->schema->schema, chunk, builder->rowKey, *request, mr);
-      for (const auto& doc : request->docs) builder->hasData |= doc.fields.size() > 1;
-      builder->writer->submit(*request);
-      builder->numDocs += (uint64_t)chunk.length;
+    builder->usable();
+    try {
+      for (int64_t start = 0; start < batch->length; start += CHUNK_ROWS) {
+        ArrowArray chunk = *batch;
+        chunk.offset = batch->offset + start;
+        chunk.length = std::min(CHUNK_ROWS, batch->length - start);
+        std::pmr::monotonic_buffer_resource mr;
+        auto* request = luxir::api::build::allocMessage<luxir::api::UpdateRequest>(mr);
+        appendRows(builder->schema->schema, chunk, builder->rowKey, *request, mr);
+        for (const auto& doc : request->docs) builder->hasData |= doc.fields.size() > 1;
+        builder->writer->submit(*request);
+        builder->numDocs += (uint64_t)chunk.length;
+      }
+    } catch (const Error& e) {
+      builder->failed = e.message;
+      throw;
+    } catch (const std::exception& e) {
+      builder->failed = e.what();
+      throw;
+    } catch (...) {
+      builder->failed = "unknown error";
+      throw;
     }
     return LUXIR_OK;
   });
@@ -98,7 +115,7 @@ extern "C" int luxir_builder_finish(luxir_builder* builder, const luxir_writer* 
     requireArg(builder, "builder");
     requireArg(out, "out");
     if (out->write == nullptr) throw Error{LUXIR_E_INVALID_ARGUMENT, "out->write is NULL"};
-    if (builder->finished) throw Error{LUXIR_E_INVALID_ARGUMENT, "builder is finished"};
+    builder->usable();
     builder->finished = true;
     if (info != nullptr) *info = {builder->numDocs, 0, builder->schemaJson.c_str()};
     if (!builder->hasData) return LUXIR_NO_DATA;

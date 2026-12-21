@@ -137,6 +137,22 @@ TEST(ArrowSchemaTest, RowKeyColumn) {
   }
 }
 
+// Spec 6.4: the row key is not searchable unless overridden. The override may index it,
+// never stop it being a single int column, which is what search reads row keys from.
+TEST(ArrowSchemaTest, RowKeyOverrideIndexesIt) {
+  Arrow arrow;
+  auto* schema = arrow.table({{"rid", "L"}, {"body", "u"}});
+  auto json = luxir_c::deriveSchemaJson(*schema, "rid", R"({"fields":{"rid":{"index":"range"}}})");
+  EXPECT_EQ(canonical(json),
+            canonical(R"({"append_only":{"enabled":true},"fields":{"rid":{"type":"int","index":"range","column":true},)"
+                      R"("body":{"type":"text"}}})"));
+  for (const char* bad : {R"({"fields":{"rid":{"type":"string"}}})", R"({"fields":{"rid":{"column":false}}})"}) {
+    auto [code, message] = errorOf([&] { luxir_c::deriveSchemaJson(*schema, "rid", bad); });
+    EXPECT_EQ(code, LUXIR_E_INVALID_ARGUMENT) << bad;
+    EXPECT_NE(message.find("row key"), std::string::npos) << message;
+  }
+}
+
 TEST(ArrowSchemaTest, MissingRowKeyIsInvalid) {
   Arrow arrow;
   auto* schema = arrow.table({{"rid", "L"}, {"body", "u"}});

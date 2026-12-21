@@ -96,8 +96,18 @@ std::string deriveSchemaJson(const ArrowSchema& schema, std::string_view rowKeyC
     if (!luxir::api::read_json(*def, luxir::api::build::arenaStr(mr, overridesJson), mr, &error))
       invalid("schema_json: " + error);
     for (const auto& [name, value] : def->fields) {
+      auto field = *value.pointer();
+      if (name == rowKeyColumn) {
+        // It may be indexed; it stays the single int column row keys are read from.
+        using FieldClass = luxir::api::FieldDef::FieldClass;
+        if ((field.type && *field.type != FieldClass::INT) || (field.column && !*field.column))
+          invalid("schema_json: the row key column " + std::string(name) + " must stay {\"type\":\"int\",\"column\":true}");
+        field.type = FieldClass::INT;
+        field.column = true;
+        if (!field.index) field.index = luxir::api::FieldDef::IndexMode::NONE;
+      }
       std::string json;
-      if (!luxir::api::write_json(*value.pointer(), json)) invalid("schema_json: field " + std::string(name));
+      if (!luxir::api::write_json(field, json)) invalid("schema_json: field " + std::string(name));
       overrides.emplace(std::string(name), std::move(json));
     }
   }
@@ -111,8 +121,11 @@ std::string deriveSchemaJson(const ArrowSchema& schema, std::string_view rowKeyC
       auto kind = classify(column).kind;
       if (kind != ArrowKind::UINT64 && kind != ArrowKind::INT64)
         invalid("row key column " + std::string(name) + ": expected UInt64 or Int64, got " + column.format);
-      if (overrides.count(name)) invalid("schema_json: the row key column " + std::string(name) + " cannot be overridden");
       def = R"({"type":"int","index":"none","column":true})";
+      if (auto it = overrides.find(name); it != overrides.end()) {
+        def = it->second;
+        overrides.erase(it);
+      }
       rowKeySeen = true;
     } else if (auto it = overrides.find(name); it != overrides.end()) {
       def = it->second;

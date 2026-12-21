@@ -3,7 +3,8 @@
 //
 //   [component payloads][footer][trailer]
 //   footer  = u32 format_version | str engine_version | bytes manifest | str schema_file
-//           | u32 n | n x (str name, u64 offset, u64 length)      (str/bytes = u32 length + raw)
+//           | str row_key | u32 n | n x (str name, u64 offset, u64 length, u64 xxh3_64)
+//           (str/bytes = u32 length + raw)
 //   trailer = u64 footer_offset | u64 footer_length | u64 xxh3_64(footer) | "LUXIRIDX"
 // Little-endian throughout.
 #pragma once
@@ -38,6 +39,7 @@ struct Component {
   std::string name;
   uint64_t offset;
   uint64_t length;
+  uint64_t xxh3;  // of the component's bytes; recorded at build time, not checked on open
 };
 
 struct BundleFooter {

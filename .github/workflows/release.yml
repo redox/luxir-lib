@@ -41,14 +41,17 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      # luxir_version() and the tarball name carry sync/upstream.env's UPSTREAM_VERSION.
+      # v<UPSTREAM_VERSION>, then v<UPSTREAM_VERSION>-<n> for later releases on the same
+      # upstream version (a pin move within it, a luxir-lib fix). The tarball is named
+      # after the tag; luxir_version() is UPSTREAM_VERSION+commit either way.
       - name: The tag names the pinned version
         if: github.ref_type == 'tag'
         env:
           TAG: ${{ github.ref_name }}
         run: |
           version=$(sed -n 's/^UPSTREAM_VERSION=//p' sync/upstream.env)
-          [[ $TAG == "v$version" ]] || { echo "tag $TAG is not v$version (sync/upstream.env)"; exit 1; }
+          [[ $TAG == "v$version" || ( $TAG == "v$version-"* && ${TAG#"v$version-"} =~ ^[0-9]+$ ) ]] \
+            || { echo "tag $TAG is not v$version or v$version-<n> (sync/upstream.env)"; exit 1; }
       - id: setup
         if: runner.os == 'Linux'
         uses: ./.github/actions/setup

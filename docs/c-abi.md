@@ -9,7 +9,9 @@ GCC, libc++ or libstdc++) and Rust hosts link it without meeting the engine's C+
 ## Getting a release
 
 Each `v<version>` tag publishes, per platform, `luxir-lib-c-<version>-<platform>.tar.gz`
-and its `.sha256` ([release.yml](../.github/workflows/release.yml)):
+and its `.sha256` ([release.yml](../.github/workflows/release.yml)). The version is the
+pinned upstream version (`UPSTREAM_VERSION` in `sync/upstream.env`), then
+`<version>-<n>` for later releases on the same upstream version:
 
 | Platform | Floor |
 |---|---|
@@ -43,23 +45,28 @@ needs `tools/lx setup` first.
 ## One engine version per index file
 
 An index file opens only with the engine that built it: `luxir_version()` is
-`<luxir-lib version>+<upstream commit>`, the file records it, and any other version fails
-`luxir_index_open` with `LUXIR_E_FORMAT`. Upstream promises no on-disk compatibility, so
-nothing weaker is safe. After upgrading, rebuild every index; `luxir_index_info` gives the
-file's `engine_version` and `format_version` to decide which ones.
+`<upstream version>+<upstream commit>`, the file records it with luxir-lib's file format
+version, and a file from any other engine or format fails `luxir_index_open` with
+`LUXIR_E_FORMAT`, whose message names both versions. Upstream promises no on-disk
+compatibility, so nothing weaker is safe. After upgrading, rebuild every index. To know
+which files are stale without opening them, store `luxir_version()` beside each file when
+you build it and compare.
 
 ## Building
 
 `luxir_builder_new` derives the index schema from the Arrow schema: text columns
 (`u`, `U`) are full-text fields, integers, floats, booleans, dates and timestamps are
 column-stored, and `FixedSizeList<Float32>` columns are vectors with an IVF index. The
-row key column (`row_key_column`, `UInt64` or `Int64`, non-null) is what searches return.
-`schema_json` overrides a column's field definition in upstream's format
+row key column (`row_key_column`, `UInt64` or `Int64`, non-null) is what searches return;
+it is not searchable unless an override indexes it (`{"index":"range"}`), and it stays an
+`int` column. `schema_json` overrides a column's field definition in upstream's format
 (`{"fields":{"<column>":{...}}}`). Column names follow upstream's field rules: `id` and
 `_version_` are reserved, so rename such a column in the Arrow schema.
 
 `luxir_builder_add` takes ownership of each batch, including on failure. Batches may be
-sliced and carry nulls (a null is a missing value; a null row key is an error).
+sliced and carry nulls (a null is a missing value; a null row key is an error, and so is
+a `UInt64` row key above `INT64_MAX`). A failed add spends the builder: later adds and
+`luxir_builder_finish` fail too, so no file holds part of a batch.
 `luxir_builder_finish` writes the whole file through `luxir_writer.write` and returns
 the derived schema, which queries are prepared against.
 
@@ -68,17 +75,21 @@ the derived schema, which queries are prepared against.
 `luxir_query_prepare` parses a query once (upstream's JSON: `match`, `phrase`,
 `boolean`, `range`, `knn`, ...). `luxir_search` runs it with `luxir_search_options`:
 
-- `LUXIR_COLLECT_TOP`: the `limit` best (score, then row order), or every match with
-  `limit` 0;
-- `LUXIR_COLLECT_DOC_ORDER`: matches in row order, the first `limit`, scored with
+- `LUXIR_COLLECT_TOP`: the `limit` best by score (ties in no promised order), or every
+  match with `limit` 0;
+- `LUXIR_COLLECT_DOC_ORDER`: matches in doc order, the first `limit`, scored with
   `want_scores`;
-- `doc_begin`/`doc_end`: one range of rows, to split one index across workers;
-  `luxir_query_splits_by_doc_range` says whether a query gives the same results that
-  way;
+- `doc_begin`/`doc_end`: a range of doc ids (`0` to `num_docs`), to split one index
+  across workers; `luxir_query_splits_by_doc_range` says whether a query gives the same
+  results that way;
 - `columns`: column values to return beside the row keys (`LUXIR_INT64` for integers,
   dates and booleans, `LUXIR_DOUBLE` for floats);
 - `ef_search`: kNN search width (IVF lists probed; 0 = the engine's choice). kNN needs
   `LUXIR_COLLECT_TOP`, a `limit` and the whole index.
+
+Doc order is the index's order, not the order rows were added in: flushes and the final
+merge may reorder documents. A caller that needs a row's position stores it in a column
+and asks for it in `columns`.
 
 `luxir_count` counts matches; `luxir_query_counts_without_postings` says when that
 reads no postings. The `luxir_hits` arrays belong to the caller until
@@ -98,6 +109,10 @@ reads no postings. The `luxir_hits` arrays belong to the caller until
 - The build holds at most about `memory_budget_mb` (default 512) of index data before
   flushing, to `temp_dir` when one is given. A search allocates per call and frees
   before returning, except the hits.
+- Reads go through one process-wide cache of index bytes, 512 MiB, that every open
+  index shares. Closing an index does not empty it: its entries stay until newer reads
+  evict them. Keep an index open while it is searched rather than reopening it per
+  query.
 - The archive defines no allocator (`malloc`, `operator new`, ...) and links no
   jemalloc: it uses the host's.
 - The engine logs warnings and errors to stderr, never to stdout.

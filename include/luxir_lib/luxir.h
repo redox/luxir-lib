@@ -65,7 +65,7 @@ enum {
 /* The calling thread's last error: LUXIR_OK and "" after a successful call. */
 int luxir_last_error_code(void);
 const char* luxir_last_error_message(void);
-/* "<luxir-lib version>+<upstream commit>": the engine an index was built with. */
+/* "<upstream version>+<upstream commit>": the engine an index was built with. */
 const char* luxir_version(void);
 
 typedef struct luxir_builder luxir_builder;
@@ -103,7 +103,8 @@ typedef struct {
 } luxir_build_info;
 
 luxir_builder* luxir_builder_new(const struct ArrowSchema* schema, const luxir_build_options* options);
-/* Takes ownership of batch (released even on failure). */
+/* Takes ownership of batch (released even on failure). A failed add spends the builder:
+ * later adds and finish fail, so no index is written with part of a batch. */
 int luxir_builder_add(luxir_builder* builder, struct ArrowArray* batch);
 int luxir_builder_finish(luxir_builder* builder, const luxir_writer* out, luxir_build_info* info);
 void luxir_builder_free(luxir_builder* builder);

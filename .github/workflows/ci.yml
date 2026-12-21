@@ -149,20 +149,30 @@ jobs:
         uses: ./.github/actions/setup-macos
       - name: tools/lx build ${{ matrix.preset }}
         run: tools/lx build "$PRESET" -- --target luxir_c_prelinked
-      - name: Save the PIC builds
+      # Only complete builds: a cache saved mid-build would be an exact hit forever after.
+      - id: pic-done
         if: always() && runner.os == 'Linux' && steps.pic-cache.outputs.cache-hit != 'true'
+        env:
+          PIC: ${{ steps.setup.outputs.cache-dir }}/pic
+        run: |
+          shopt -s nullglob
+          runtime=("$PIC"/runtime-*/.done) deps=("$PIC"/deps-*/.done)
+          [[ ${#runtime[@]} -gt 0 && ${#deps[@]} -gt 0 ]] && echo "complete=true" >> "$GITHUB_OUTPUT" || true
+      - name: Save the PIC builds
+        if: always() && steps.pic-done.outputs.complete == 'true'
         uses: actions/cache/save@v4
         with:
           path: |
             ${{ steps.setup.outputs.cache-dir }}/pic/runtime-*
             ${{ steps.setup.outputs.cache-dir }}/pic/vcpkg-archives
           key: ${{ steps.pic-key.outputs.key }}
+      # Once per dependency set, from a push, after the dependencies installed.
       - name: Save the vcpkg binary cache
-        if: always() && runner.os == 'macOS'
+        if: runner.os == 'macOS' && github.event_name == 'push' && steps.setup-macos.outputs.vcpkg-cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/vcpkg/archives
-          key: vcpkg-macos-${{ hashFiles('upstream/deps/vcpkg.json', 'upstream/deps/triplets/**', 'upstream/deps/ports/**') }}-${{ github.run_id }}
+          key: vcpkg-macos-${{ hashFiles('upstream/deps/vcpkg.json', 'upstream/deps/triplets/**', 'upstream/deps/ports/**') }}
       - name: tools/lx test capi-consumer --preset ${{ matrix.preset }}
         run: tools/lx test capi-consumer --preset "$PRESET"
       - name: Save ccache (Linux)

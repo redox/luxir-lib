@@ -61,7 +61,8 @@ modified, and the new upstream capabilities recorded in `sync/coverage.md`.
    shim, test or doc changes. A pin move changes `luxir_version()`, and an index file
    opens only with the engine version that built it: the commit body and the next
    release's notes say that every C ABI index must be rebuilt
-   ([docs/c-abi.md](../../../docs/c-abi.md)).
+   ([docs/c-abi.md](../../../docs/c-abi.md)). That release is tagged
+   `v<UPSTREAM_VERSION>`, or `v<UPSTREAM_VERSION>-<n>` when the version is already released.
 
 ## Definition of done
 

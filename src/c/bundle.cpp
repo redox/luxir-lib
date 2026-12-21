@@ -144,12 +144,15 @@ void writeBundle(luxir::Directory& dir, const luxir::CommitSnapshot& snapshot, s
     auto source = dir.openSource(file.name, {.size = file.size});
     if (source->size() != file.size) throw Error{LUXIR_E_INTERNAL, "index file " + file.name + " changed size"};
     buffer.resize((size_t)std::min(file.size, COPY_CHUNK));
+    XXH3_state_t hash;
+    XXH3_64bits_reset(&hash);
     for (uint64_t at = 0; at < file.size; at += COPY_CHUNK) {
       uint64_t n = std::min(COPY_CHUNK, file.size - at);
       readRange(*source, at, n, buffer.data());
+      XXH3_64bits_update(&hash, buffer.data(), (size_t)n);
       sink(buffer.data(), (size_t)n);
     }
-    components.push_back({file.name, offset, file.size});
+    components.push_back({file.name, offset, file.size, XXH3_64bits_digest(&hash)});
     offset += file.size;
   }
   std::string footer;
@@ -163,6 +166,7 @@ void writeBundle(luxir::Directory& dir, const luxir::CommitSnapshot& snapshot, s
     putStr(footer, c.name);
     putU64(footer, c.offset);
     putU64(footer, c.length);
+    putU64(footer, c.xxh3);
   }
   std::string trailer;
   putU64(trailer, offset);
@@ -218,6 +222,7 @@ BundleFooter readFooter(const ReadFn& read, uint64_t size) {
     c.name = in.str();
     c.offset = in.u64();
     c.length = in.u64();
+    c.xxh3 = in.u64();
     if (c.offset > footerOffset || c.length > footerOffset - c.offset)
       formatError("corrupt index file: component " + c.name + " out of range");
     out.components.push_back(std::move(c));

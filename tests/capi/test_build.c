@@ -97,6 +97,45 @@ LX_TEST(test_build_no_data) {
   lx_mem_writer_free(&w);
 }
 
+/* A batch that fails part way (here its last row, past the first 16384-row chunk) must
+ * not leave the rows before it in the index: the builder is spent, and finish says so. */
+LX_TEST(test_build_failed_add_spends_the_builder) {
+  luxir_build_options options = {.row_key_column = "rid"};
+  luxir_builder* b = new_builder(&options);
+  LX_REQUIRE(b != NULL);
+  LX_CHECK_STATUS(add_rows(b, 0, 100, 0), LUXIR_OK);
+  size_t n = 16384 + 10;
+  uint64_t* rids = calloc(n, sizeof *rids);
+  int64_t* ns = calloc(n, sizeof *ns);
+  const char** titles = calloc(n, sizeof *titles);
+  for (size_t i = 0; i < n; i++) {
+    rids[i] = 1000 + i;
+    titles[i] = "title";
+  }
+  rids[n - 1] = UINT64_MAX; /* UInt64 row keys above INT64_MAX are rejected */
+  lx_columns cols = {0};
+  lx_columns_add(&cols, lx_col_u64("rid", rids, n));
+  lx_columns_add(&cols, lx_col_utf8("title", titles, n));
+  lx_columns_add(&cols, lx_col_i64("n", ns, n));
+  struct ArrowSchema schema;
+  struct ArrowArray batch;
+  lx_batch_export(&cols, &schema, &batch);
+  schema.release(&schema);
+  LX_CHECK_STATUS(luxir_builder_add(b, &batch), LUXIR_E_INVALID_ARGUMENT);
+  LX_CHECK_STATUS(add_rows(b, 50000, 10, 0), LUXIR_E_INVALID_ARGUMENT);
+  LX_CHECK(strstr(luxir_last_error_message(), "earlier") != NULL);
+  lx_mem_writer w;
+  lx_mem_writer_init(&w);
+  luxir_build_info info = {0};
+  LX_CHECK_STATUS(luxir_builder_finish(b, &w.writer, &info), LUXIR_E_INVALID_ARGUMENT);
+  LX_CHECK_EQ_INT(w.size, 0);
+  luxir_builder_free(b);
+  lx_mem_writer_free(&w);
+  free(rids);
+  free(ns);
+  free(titles);
+}
+
 LX_TEST(test_build_unsupported_type) {
   struct ArrowSchema schema;
   struct ArrowArray batch;
@@ -170,7 +209,57 @@ LX_TEST(test_build_write_failure) {
   lx_mem_writer_free(&w);
 }
 
+/* Matches of query_json in the index w holds; < 0 on error. With first_key, the first
+ * match in doc order. */
+static long long count_in(const lx_mem_writer* w, const char* schema_json, const char* query_json,
+                          uint64_t* first_key) {
+  lx_mem_reader r;
+  lx_mem_reader_init(&r, w->data, w->size);
+  luxir_index* index = luxir_index_open(&r.reader);
+  luxir_query* q = index != NULL ? luxir_query_prepare(schema_json, query_json, strlen(query_json)) : NULL;
+  long long result = -1;
+  luxir_search_options options = {.collect = LUXIR_COLLECT_DOC_ORDER};
+  luxir_hits* hits = NULL;
+  if (q != NULL && luxir_search(index, q, &options, &hits) == LUXIR_OK) {
+    result = (long long)hits->count;
+    if (first_key != NULL && hits->count > 0) *first_key = hits->row_keys[0];
+    luxir_hits_free(hits);
+  }
+  luxir_query_free(q);
+  luxir_index_close(index);
+  return result;
+}
+
+/* Builds batch (taking it) and checks what the four rows rid 3..6 below hold:
+ *   rid 3 "naive cafe \xC3\xA9" n 30 | rid 4 "" (n null) | rid 5 NULL n 50 | rid 6 "fourth" n 60
+ * with "skip" titles on every row outside them. */
+static void check_four_rows(struct ArrowSchema* schema, struct ArrowArray* batch) {
+  luxir_build_options options = {.row_key_column = "rid"};
+  luxir_builder* b = luxir_builder_new(schema, &options);
+  schema->release(schema);
+  LX_REQUIRE(b != NULL);
+  LX_CHECK_STATUS(luxir_builder_add(b, batch), LUXIR_OK);
+  lx_mem_writer w;
+  lx_mem_writer_init(&w);
+  luxir_build_info info = {0};
+  LX_CHECK_STATUS(luxir_builder_finish(b, &w.writer, &info), LUXIR_OK);
+  LX_CHECK_EQ_INT(info.num_docs, 4);
+  uint64_t key = 0;
+  LX_CHECK_EQ_INT(count_in(&w, info.schema_json, "{\"all\":true}", NULL), 4);
+  LX_CHECK_EQ_INT(count_in(&w, info.schema_json, "{\"match\":{\"title\":\"skip\"}}", NULL), 0);
+  LX_CHECK_EQ_INT(count_in(&w, info.schema_json, "{\"match\":{\"title\":\"fourth\"}}", &key), 1);
+  LX_CHECK_EQ_INT(key, 6);
+  key = 0;
+  LX_CHECK_EQ_INT(count_in(&w, info.schema_json, "{\"match\":{\"title\":\"\xC3\xA9\"}}", &key), 1);
+  LX_CHECK_EQ_INT(key, 3);
+  LX_CHECK_EQ_INT(count_in(&w, info.schema_json, "{\"exists\":{\"field\":\"n\"}}", NULL), 3);
+  LX_CHECK_EQ_INT(count_in(&w, info.schema_json, "{\"exists\":{\"field\":\"title\"}}", NULL), 3); /* "" is a value */
+  luxir_builder_free(b);
+  lx_mem_writer_free(&w);
+}
+
 LX_TEST(test_build_sliced_and_null_input) {
+  /* The batch itself is sliced: struct offset 2, length 4. */
   const char* titles[] = {"skip", "skip", "naive cafe \xC3\xA9", "", NULL, "fourth", "skip"};
   uint64_t rids[] = {1, 2, 3, 4, 5, 6, 7};
   int64_t ns[] = {10, 20, 30, 40, 50, 60, 70};
@@ -184,18 +273,42 @@ LX_TEST(test_build_sliced_and_null_input) {
   struct ArrowArray batch;
   lx_batch_export(&cols, &schema, &batch);
   lx_batch_slice(&batch, 2, 4); /* rows 2..5 */
-  luxir_build_options options = {.row_key_column = "rid"};
-  luxir_builder* b = luxir_builder_new(&schema, &options);
-  schema.release(&schema);
+  check_four_rows(&schema, &batch);
+}
+
+LX_TEST(test_build_row_key_override_is_searchable) {
+  luxir_build_options options = {.row_key_column = "rid", .schema_json = "{\"fields\":{\"rid\":{\"index\":\"range\"}}}"};
+  luxir_builder* b = new_builder(&options);
   LX_REQUIRE(b != NULL);
-  LX_CHECK_STATUS(luxir_builder_add(b, &batch), LUXIR_OK);
+  LX_CHECK_STATUS(add_rows(b, 0, 100, 0), LUXIR_OK);
   lx_mem_writer w;
   lx_mem_writer_init(&w);
   luxir_build_info info = {0};
   LX_CHECK_STATUS(luxir_builder_finish(b, &w.writer, &info), LUXIR_OK);
-  LX_CHECK_EQ_INT(info.num_docs, 4);
+  uint64_t key = 0;
+  LX_CHECK_EQ_INT(count_in(&w, info.schema_json, "{\"range\":{\"field\":\"rid\",\"gte\":90}}", &key), 10);
+  LX_CHECK_EQ_INT(key >= 90, 1);
   luxir_builder_free(b);
   lx_mem_writer_free(&w);
+}
+
+LX_TEST(test_build_sliced_child_input) {
+  /* Only the title child is sliced: it holds one extra leading row, skipped by its offset. */
+  const char* titles[] = {"skip", "naive cafe \xC3\xA9", "", NULL, "fourth"};
+  uint64_t rids[] = {3, 4, 5, 6};
+  int64_t ns[] = {30, 40, 50, 60};
+  lx_columns cols = {0};
+  lx_columns_add(&cols, lx_col_u64("rid", rids, 4));
+  lx_columns_add(&cols, lx_col_utf8("title", titles, 5));
+  lx_col* n = lx_col_i64("n", ns, 4);
+  lx_col_set_null(n, 1);
+  lx_columns_add(&cols, n);
+  struct ArrowSchema schema;
+  struct ArrowArray batch;
+  lx_batch_export(&cols, &schema, &batch);
+  batch.children[1]->offset = 1;
+  batch.children[1]->length = 4;
+  check_four_rows(&schema, &batch);
 }
 
 static void build_once(void) {

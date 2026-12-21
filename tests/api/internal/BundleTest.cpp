@@ -195,3 +195,12 @@ TEST(BundleTest, OtherEngineVersionIsFormatError) {
   EXPECT_NE(message.find("reindex"), std::string::npos) << message;
   EXPECT_NE(message.find(luxir_c::engineVersion()), std::string::npos) << message;
 }
+
+TEST(BundleTest, ComponentsRecordTheirXxh3) {
+  auto file = buildBundle();
+  Reads reads;
+  auto footer = luxir_c::readFooter(readerOver(file, reads), file.size());
+  ASSERT_FALSE(footer.components.empty());
+  for (const auto& c : footer.components)
+    EXPECT_EQ(c.xxh3, XXH3_64bits(file.data() + c.offset, (size_t)c.length)) << c.name;
+}

@@ -10,6 +10,9 @@ outputs:
   ccache-dir:
     description: CCACHE_DIR used by the build
     value: ${{ steps.env.outputs.ccache-dir }}
+  vcpkg-cache-hit:
+    description: '"true" when the vcpkg binary cache was restored for this exact dependency set'
+    value: ${{ steps.vcpkg-cache.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -36,6 +39,7 @@ runs:
         git -C /opt/vcpkg checkout --quiet --detach "$rev"
         /opt/vcpkg/bootstrap-vcpkg.sh -disableMetrics
     - name: Restore the vcpkg binary cache
+      id: vcpkg-cache
       uses: actions/cache/restore@v4
       with:
         path: ~/.cache/vcpkg/archives
