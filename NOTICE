@@ -1,0 +1,7 @@
+luxir-lib
+Copyright 2026 luxir-lib contributors
+
+This product packages and builds Luxir (https://github.com/luxir-search/luxir),
+Copyright 2020-2026 Yonik Seeley and Luxir contributors, licensed under the
+Apache License 2.0. Luxir sources are used unmodified from the upstream/
+submodule. Luxir's own third-party notices are in upstream/NOTICE.

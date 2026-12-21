@@ -1,0 +1,101 @@
+# Every pull request and push to main: repository invariants, the public API, golden
+# cases and the example on the dev preset, and upstream's engine tests (sharded).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# bash -eo pipefail: a failing command in a pipeline fails the step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  drift:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+      - name: tools/lx check
+        run: |
+          tools/lx check | tee check.log
+          {
+            echo '### Drift'
+            echo '```'
+            grep -E '^(drift|parity|tools/)' check.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-test:
+    needs: drift
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/setup
+        with:
+          preset: dev
+      - run: tools/lx build dev
+      - run: tools/lx test api
+      - run: tools/lx test golden
+      - run: tools/lx test examples
+      - name: Save ccache
+        if: always() && github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.setup.outputs.cache-dir }}/ccache
+          key: ccache-dev-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+      - name: Build log
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: build-dev-log
+          path: build/dev.log
+          if-no-files-found: ignore
+
+  parity:
+    needs: drift
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      # Its own ccache: the parity target compiles ~380 upstream test files that
+      # build-test never builds, so the dev cache cannot warm it.
+      - id: setup
+        uses: ./.github/actions/setup
+        with:
+          preset: parity
+      - name: tools/lx test parity --shard ${{ matrix.shard }}/2
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: tools/lx test parity --shard "$SHARD/2"
+      - name: Save ccache
+        if: always() && github.event_name == 'push' && matrix.shard == 1
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.setup.outputs.cache-dir }}/ccache
+          key: ccache-parity-${{ steps.setup.outputs.image-key }}-${{ github.sha }}

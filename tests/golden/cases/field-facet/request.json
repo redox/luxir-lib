@@ -1,0 +1,1 @@
+{"query":"*:*","limit":0,"count_limit":-1,"ops":{"categories":{"field_facet":{"field":"category_s","limit":10,"missing":true}}}}

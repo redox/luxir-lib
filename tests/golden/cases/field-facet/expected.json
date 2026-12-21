@@ -1,0 +1,19 @@
+{
+   "docs": [],
+   "found": 6,
+   "ops": {
+      "categories": {
+         "buckets": [
+            {
+               "count": 3,
+               "val": "science-fiction"
+            },
+            {
+               "count": 2,
+               "val": "fantasy"
+            }
+         ],
+         "missing": 1
+      }
+   }
+}

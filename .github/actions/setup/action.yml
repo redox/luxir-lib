@@ -1,0 +1,48 @@
+name: luxir-lib setup
+description: >-
+  Frees runner disk, fetches upstream's pinned sources, pulls the dev image named by
+  sync/upstream.env and restores the ccache for one preset. Expects a recursive checkout.
+inputs:
+  preset:
+    description: ccache to restore, by tools/lx preset (dev, release, asan, package) or parity
+    required: true
+outputs:
+  image-key:
+    description: DEV_IMAGE_KEY from sync/upstream.env
+    value: ${{ steps.env.outputs.key }}
+  cache-dir:
+    description: LUXIR_LIB_CACHE_DIR used by tools/lx
+    value: ${{ steps.env.outputs.cache-dir }}
+runs:
+  using: composite
+  steps:
+    - name: Free disk (the dev image is ~24 GB unpacked, a debug build ~10 GB)
+      shell: bash
+      run: |
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+        docker system prune -af > /dev/null
+        df -h / | tail -1
+    - name: Read the pin
+      id: env
+      shell: bash
+      run: |
+        echo "key=$(sed -n 's/^DEV_IMAGE_KEY=//p' sync/upstream.env)" >> "$GITHUB_OUTPUT"
+        echo "cache-dir=$RUNNER_TEMP/luxir-lib-cache" >> "$GITHUB_OUTPUT"
+        echo "LUXIR_LIB_CACHE_DIR=$RUNNER_TEMP/luxir-lib-cache" >> "$GITHUB_ENV"
+    - name: Fetch upstream's pinned sources
+      shell: bash
+      run: bash upstream/deps/fetch_sources.sh
+    - name: Restore ccache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.env.outputs.cache-dir }}/ccache
+        key: ccache-${{ inputs.preset }}-${{ steps.env.outputs.key }}-${{ github.sha }}
+        restore-keys: ccache-${{ inputs.preset }}-${{ steps.env.outputs.key }}-
+    - name: Configure ccache
+      shell: bash
+      run: |
+        mkdir -p "$LUXIR_LIB_CACHE_DIR/ccache"
+        printf 'max_size = 3G\ncompression = true\n' >| "$LUXIR_LIB_CACHE_DIR/ccache/ccache.conf"
+    - name: Pull the dev image
+      shell: bash
+      run: tools/lx image pull > /dev/null && tools/lx image
