@@ -17,16 +17,19 @@ def ld_command(commands):
     return next(c for c in commands if Path(c[0]).name == "ld")
 
 
-def elf_with_symbols(bindings):
-    """A minimal ELF64 LE relocatable: header, one .symtab, section header table."""
+def elf_with_symbols(bindings, extended_count=False):
+    """A minimal ELF64 LE relocatable: header, one .symtab, section header table.
+
+    extended_count: e_shnum is 0 and section 0's sh_size holds the count, the
+    form ELF uses for 0xff00 sections or more (large prelinked objects)."""
     syms = bytes(24)  # the null symbol
     for bind in bindings:
         syms += struct.pack("<IBBHQQ", 0, (bind << 4) | 1, 0, 0, 0, 0)
     symtab_off = 64
     shoff = symtab_off + len(syms)
     ident = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)
-    header = ident + struct.pack("<HHIQQQIHHHHHH", 1, 0xB7, 1, 0, 0, shoff, 0, 64, 0, 0, 64, 2, 0)
-    null_sh = bytes(64)
+    header = ident + struct.pack("<HHIQQQIHHHHHH", 1, 0xB7, 1, 0, 0, shoff, 0, 64, 0, 0, 64, 0 if extended_count else 2, 0)
+    null_sh = struct.pack("<IIQQQQIIQQ", 0, 0, 0, 0, 0, 2 if extended_count else 0, 0, 0, 0, 0)
     symtab_sh = struct.pack("<IIQQQQIIQQ", 0, 2, 0, 0, symtab_off, len(syms), 0, 1, 8, 24)
     return header + syms + null_sh + symtab_sh
 
@@ -60,6 +63,7 @@ class PrelinkTest(unittest.TestCase):
         self.assertIn("-u scalable_malloc", joined)
         self.assertIn("-u luxir_open", joined)
         self.assertIn("--force-group-allocation", ld)
+        self.assertIn("-d", ld)  # common symbols become definitions objcopy can localize
         self.assertEqual(ld[-3:], ["/gcc/libstdc++.a", "/gcc/libgcc.a", "/gcc/libgcc_eh.a"])
         for flag in ("-lpthread", "-O2", "-Wl,--start-group", "bin/x"):
             self.assertNotIn(flag, ld)
@@ -86,6 +90,15 @@ class PrelinkTest(unittest.TestCase):
         self.assertIn("libfoo.a", ld)
         self.assertIn(str(self.dir / "libzstd.a"), ld)
 
+    def test_plan_openmp_and_compiler_libs(self):
+        argv = ["g++", "a.o", "-o", "bin/x", "-fopenmp", "-lquadmath", "-lzstd", f"-L{self.dir}"]
+        found = {"gomp": "/gcc/libgomp.a", "quadmath": "/gcc/libquadmath.a"}
+        ld = ld_command(prelink.plan_prelink(argv, "linux", [], RUNTIME, "out/libx.a", find_lib=found.get))
+        self.assertIn("/gcc/libgomp.a", ld)
+        self.assertIn("/gcc/libquadmath.a", ld)
+        self.assertIn(str(self.dir / "libzstd.a"), ld)
+        self.assertEqual(ld.count("/gcc/libgomp.a"), 1)
+
     def test_ununique_rewrites_bindings(self):
         path = self.dir / "x.o"
         path.write_bytes(elf_with_symbols([10, 0]))
@@ -94,6 +107,11 @@ class PrelinkTest(unittest.TestCase):
         first, second = data[64 + 24 + 4], data[64 + 48 + 4]
         self.assertEqual(first >> 4, 1)
         self.assertEqual(second >> 4, 0)
+
+    def test_ununique_extended_section_count(self):
+        path = self.dir / "big.o"
+        path.write_bytes(elf_with_symbols([10, 10], extended_count=True))
+        self.assertEqual(prelink.ununique(str(path)), 2)
 
     def test_ununique_rejects_non_elf(self):
         path = self.dir / "x.txt"

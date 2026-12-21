@@ -49,13 +49,19 @@ def _expand(argv):
     return out
 
 
-def _inputs(argv, platform):
-    """Objects and static archives in link order, plus the -u anchors CMake asked for."""
+def _inputs(argv, platform, find_lib):
+    """Objects and static archives in link order, plus the -u anchors CMake asked for.
+
+    -lNAME resolves through the -L directories, then through `find_lib` (the
+    compiler's own libraries: libgomp, libquadmath, libatomic); -fopenmp is -lgomp.
+    """
     argv = _expand(argv[1:])  # argv[0] is the compiler driver
     libdirs = [a[2:] for a in argv if a.startswith("-L") and len(a) > 2]
-    inputs, anchors = [], []
+    inputs, anchors, seen = [], [], set()
     it = iter(argv)
     for arg in it:
+        if arg == "-fopenmp":
+            arg = "-lgomp"
         if arg in ("-o", "-framework", "-arch", "-isysroot", "-Xlinker"):
             next(it, None)
         elif arg.startswith("-Wl,"):
@@ -68,10 +74,15 @@ def _inputs(argv, platform):
             if name in SYSTEM_LIBS:
                 continue
             found = next((str(Path(d) / f"lib{name}.a") for d in libdirs if (Path(d) / f"lib{name}.a").exists()), None)
+            if found is None and find_lib is not None:
+                found = find_lib(name)
+            if found in seen:
+                continue
             if found is None:
                 print(f"prelink: no static lib{name}.a on the -L path; left to the final link", file=sys.stderr)
             else:
                 inputs.append(found)
+                seen.add(found)
         elif arg.startswith("-"):
             continue
         elif arg.endswith((".o", ".obj", ".a")):
@@ -81,11 +92,11 @@ def _inputs(argv, platform):
     return inputs, anchors
 
 
-def plan_prelink(argv, platform, exports, gcc_runtime, archive):
+def plan_prelink(argv, platform, exports, gcc_runtime, archive, find_lib=None):
     """The commands that turn `argv` (a link command) into `archive`."""
     if platform not in ("linux", "macos"):
         raise ValueError(f"unknown platform {platform}")
-    inputs, anchors = _inputs(argv, platform)
+    inputs, anchors = _inputs(argv, platform, find_lib)
     obj = str(Path(archive).with_suffix(".o"))
     prefix = "_" if platform == "macos" else ""
     undefined = []
@@ -94,7 +105,7 @@ def plan_prelink(argv, platform, exports, gcc_runtime, archive):
     if platform == "linux":
         runtime = [gcc_runtime[name] for name in RUNTIME_LINUX]
         return [
-            ["ld", "-r", "--force-group-allocation", "-o", obj, *undefined, *inputs, *runtime],
+            ["ld", "-r", "-d", "--force-group-allocation", "-o", obj, *undefined, *inputs, *runtime],
             ["python3", os.path.abspath(__file__), "--ununique", obj],
             ["objcopy", *[f"--keep-global-symbol={e}" for e in exports], obj],
             ["ar", "rcs", archive, obj],
@@ -114,6 +125,8 @@ def ununique(path):
         raise ValueError(f"{path}: not an ELF64 little-endian file")
     shoff, = struct.unpack_from("<Q", data, 0x28)
     shentsize, shnum = struct.unpack_from("<HH", data, 0x3A)
+    if shnum == 0 and shoff:  # 0xff00+ sections: the count is section 0's sh_size
+        shnum, = struct.unpack_from("<Q", data, shoff + 0x20)
     count = 0
     for i in range(shnum):
         header = shoff + i * shentsize
@@ -144,6 +157,13 @@ def gcc_runtime_paths(compiler, platform):
     return paths
 
 
+def compiler_lib_finder(compiler):
+    def find(name):
+        out = subprocess.run([compiler, f"-print-file-name=lib{name}.a"], capture_output=True, text=True).stdout.strip()
+        return out if os.path.isabs(out) and os.path.exists(out) else None
+    return find
+
+
 def main(argv):
     if len(argv) == 2 and argv[0] == "--ununique":
         print(f"prelink: {argv[1]}: {ununique(argv[1])} unique symbols made global")
@@ -165,7 +185,9 @@ def main(argv):
         Path(args.archive + ".syms").write_text("".join(f"_{e}\n" for e in exports))
     if os.path.exists(args.archive):
         os.remove(args.archive)  # ar appends
-    for cmd in plan_prelink(link, args.platform, exports, gcc_runtime_paths(link[0], args.platform), args.archive):
+    plan = plan_prelink(link, args.platform, exports, gcc_runtime_paths(link[0], args.platform), args.archive,
+                        find_lib=compiler_lib_finder(link[0]))
+    for cmd in plan:
         subprocess.run(cmd, check=True)
     out = link[link.index("-o") + 1] if "-o" in link else None
     if out:  # the probe executable CMake expects: a stamp

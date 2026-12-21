@@ -20,9 +20,12 @@ Usage: tools/lx <command> [args]
   check                     drift checks + tooling unit tests (no compiler, seconds)
   status                    pin, image, exclusion counts, configured build dirs
   build [preset] [-- args]  configure (if needed) and build; preset: dev (default), release, asan,
-                            package (no tests, no jemalloc: what the vcpkg port builds)
+                            package (no tests, no jemalloc: what the vcpkg port builds),
+                            dist (release, no tests, no jemalloc: what the C archive ships from)
   test <suite> [--preset P] [--shard I/N] [-- gtest args]
-                            suites: api, golden, examples, parity, install, all
+                            suites: api, golden, examples, parity, install, all,
+                            gate (prelinked engine archive linked by clang from C)
+  preset <name>             print the upstream preset and extra configure options for <name>
   shell [cmd...]            shell (or command) inside the upstream dev image
   image [pull]              print (or pull) the dev image for this machine
   sync status               how far the pin is behind upstream main
@@ -35,6 +38,9 @@ Build and test run inside the upstream dev image unless already inside one
 (LUXIR_LIB_IN_IMAGE=1 or /opt/vcpkg present). Logs go to build/<preset>.log.
 HELP
 }
+
+# The host OS (Linux, Darwin); LX_HOST_OS overrides it for tests.
+host_os() { echo "${LX_HOST_OS:-$(uname -s)}"; }
 
 in_image() { [[ ${LUXIR_LIB_IN_IMAGE:-} == 1 || -d /opt/vcpkg/installed ]]; }
 
@@ -79,24 +85,30 @@ upstream_preset() {
     release) echo container-release ;;
     asan) echo container-asan ;;
     package) echo container-debug ;;
-    *) echo "lx: unknown preset '$1' (dev, release, asan, package)" >&2; exit 2 ;;
+    dist) echo container-release ;;
+    *) echo "lx: unknown preset '$1' (dev, release, asan, package, dist)" >&2; exit 2 ;;
   esac
 }
 
-# Extra configure options per preset. package: what the vcpkg port builds (no tests,
-# no jemalloc), so `lx test install` checks the installable package.
+# Extra configure options per preset, one per line. package: what the vcpkg port
+# builds (no tests, no jemalloc), so `lx test install` checks the installable package.
+# dist: what the C archive ships from; -g1 (upstream's base-release level) instead of
+# container-release's -g, which needs more than 12 GB for some translation units.
 preset_args() {
   case $1 in
-    package) echo "-DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF" ;;
+    package) printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF ;;
+    dist) printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF \
+      "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized" ;;
   esac
 }
 
 # Configure upstream's top-level CMake with the luxir-lib hook (cmake/LuxirLibHook.cmake).
 configure() {
-  local preset=$1; shift
+  local preset=$1 extra=() arg; shift
+  while IFS= read -r arg; do [[ -n $arg ]] && extra+=("$arg"); done < <(preset_args "$preset")
   cmake -S "$ROOT/upstream" --preset "$(upstream_preset "$preset")" -B "$(preset_dir "$preset")" \
     -DCMAKE_PROJECT_INCLUDE="$ROOT/cmake/LuxirLibHook.cmake" \
-    -DLUXIR_CCACHE_RELATIVE_PATHS=OFF $(preset_args "$preset") "$@"
+    -DLUXIR_CCACHE_RELATIVE_PATHS=OFF ${extra[@]+"${extra[@]}"} "$@"
 }
 
 # Build the package preset, install it into a prefix, then build and run
@@ -117,6 +129,53 @@ test_install() {
     || { grep -n -m 30 -E "error:|undefined reference" "$ROOT/build/package.log"; echo "lx: consumer build failed"; exit 1; }
   out=$("$consumer/consumer" 2>&1) || { echo "$out" | tail -20; echo "lx: consumer failed"; exit 1; }
   echo "$out" | grep -E '^found: ' ; echo "lx: test install OK"
+}
+
+# The C consumer image (tools/capi-image): clang and a stock libstdc++, nothing of GCC 16.
+capi_image_ref() {
+  echo "luxir-lib-capi:$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()[:12])' \
+    "$ROOT/tools/capi-image/Dockerfile")"
+}
+
+in_capi_image() { [[ ${LUXIR_LIB_IN_CAPI_IMAGE:-} == 1 ]]; }
+
+# Run a command inside the capi image (built on first use), repo mounted like run_in_image.
+run_in_capi_image() {
+  local engine=${CONTAINER_ENGINE:-docker} ref; ref=$(capi_image_ref)
+  if ! "$engine" image inspect "$ref" >/dev/null 2>&1; then
+    "$engine" build -q -t "$ref" "$ROOT/tools/capi-image" >/dev/null || { echo "lx: building $ref failed"; exit 1; }
+  fi
+  "$engine" run --rm --init -i --user "$(id -u):$(id -g)" \
+    --mount "type=bind,source=$ROOT,target=$CONTAINER_ROOT" --workdir "$CONTAINER_ROOT" \
+    --env HOME="$CONTAINER_ROOT/build/home" --env LUXIR_LIB_IN_CAPI_IMAGE=1 "$ref" "$@"
+}
+
+# Configure, build and run a C consumer of a prelinked archive with clang, then check
+# the archive's global symbols against its header. Runs in the capi image.
+consumer_test() {
+  local name=$1 src=$2 archive=$3 header=$4 out log
+  out="$ROOT/build/capi-consumer/$name"; log="$ROOT/build/capi-consumer/$name.log"
+  rm -rf "$out"; mkdir -p "$out"
+  [[ -f $archive ]] || { echo "lx: $archive missing (build the dist preset first)"; exit 1; }
+  cmake -S "$src" -B "$out" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang \
+    -DLUXIR_ARCHIVE="$archive" > "$log" 2>&1 || { tail -40 "$log"; echo "lx: $name consumer configure failed"; exit 1; }
+  cmake --build "$out" >> "$log" 2>&1 \
+    || { grep -n -m 40 -E "error|undefined" "$log"; echo "lx: $name consumer link failed (full log: ${log#"$ROOT"/})"; exit 1; }
+  "$out/${name}_consumer" || { echo "lx: $name consumer failed"; exit 1; }
+  python3 "$ROOT/tools/prelink/check_archive.py" --header "$header" "$archive"
+}
+
+test_gate() {
+  "$ROOT/tools/lx" build dist -- --target luxir_gate_prelinked
+  local args=(gate "$ROOT/tests/gate/consumer" "$ROOT/build/dist/luxir_c/libluxir_gate.a" "$ROOT/tests/gate/gate.h")
+  if in_capi_image; then
+    consumer_test "${args[@]}"
+  elif in_image; then
+    echo "lx: test gate links with clang in the capi image: run it from the host"; exit 1
+  else
+    run_in_capi_image tools/lx _consumer "${args[@]#"$ROOT"/}"
+  fi
+  echo "lx: test gate OK"
 }
 
 cmd_build() {
@@ -152,6 +211,7 @@ cmd_test() {
       *) extra+=("$1"); shift ;;
     esac
   done
+  [[ $suite == gate ]] && { test_gate; return; }
   in_image || run_in_image tools/lx test "$suite" --preset "$preset" ${shard:+--shard "$shard"} -- ${extra[@]+"${extra[@]}"}
   local dir; dir=$(preset_dir "$preset")
   case $suite in
@@ -222,6 +282,8 @@ case $cmd in
   status) cmd_status ;;
   build) cmd_build "$@" ;;
   test) cmd_test "$@" ;;
+  preset) echo "$(upstream_preset "${1:?preset name}") $(preset_args "$1" | paste -sd' ' -)" ;;
+  _consumer) n=$1 src=$2 a=$3 h=$4; consumer_test "$n" "$ROOT/$src" "$ROOT/$a" "$ROOT/$h" ;;
   shell) if in_image; then exec "${@:-bash}"; else run_in_image "${@:-bash}"; fi ;;
   image) if [[ ${1:-} == pull ]]; then exec "${CONTAINER_ENGINE:-docker}" pull "$(image_ref)"; else image_ref; fi ;;
   sync) cmd_sync "$@" ;;

@@ -8,8 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def lx(*args):
-    env = dict(os.environ, CONTAINER_ENGINE="echo")
+def lx(*args, **env_overrides):
+    env = dict(os.environ, CONTAINER_ENGINE="echo", **env_overrides)
     env.pop("LUXIR_LIB_IN_IMAGE", None)
     return subprocess.run(["/bin/bash", str(ROOT / "tools/lx"), *args], env=env,
                           capture_output=True, text=True)
@@ -31,6 +31,14 @@ class LxTest(unittest.TestCase):
         r = lx("build")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("tools/lx build", r.stdout)
+
+
+class LxPresetTest(unittest.TestCase):
+    def test_dist_preset_maps_to_release(self):
+        r = lx("preset", "dist", LX_HOST_OS="Linux")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "container-release -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF "
+                         "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized")
 
 
 if __name__ == "__main__":
