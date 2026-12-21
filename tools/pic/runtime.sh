@@ -41,13 +41,16 @@ for a in "$@"; do
   esac
 done
 args+=(--prefix="$work/prefix" --disable-libsanitizer --disable-bootstrap --enable-languages="$languages" --disable-multilib
-  "CFLAGS_FOR_TARGET=-g -O2 -fPIC" "CXXFLAGS_FOR_TARGET=-g -O2 -fPIC" "FCFLAGS_FOR_TARGET=-g -O2 -fPIC")
+  "CFLAGS_FOR_TARGET=-g -O2 -fPIC" "CXXFLAGS_FOR_TARGET=-g -O2 -fPIC")
 jobs=$("$root/upstream/tools/build-jobs" 2500)
 cd "$work/build"
 echo "runtime.sh: GCC $ver, ${#args[@]} configure options, $jobs jobs"
 "$work/src/configure" "${args[@]}" > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
 make -j"$jobs" all-gcc > make.log 2>&1 || { tail -40 make.log; exit 1; }
-make -j"$jobs" all-target-libgcc all-target-libstdc++-v3 all-target-libgomp >> make.log 2>&1 || { tail -40 make.log; exit 1; }
+# GCC has no FCFLAGS_FOR_TARGET: target libraries take FCFLAGS from the environment
+# when make configures them (libgomp's openacc.f90).
+FCFLAGS="-g -O2 -fPIC" make -j"$jobs" all-target-libgcc all-target-libstdc++-v3 all-target-libgomp >> make.log 2>&1 \
+  || { tail -40 make.log; exit 1; }
 mkdir -p "$out.tmp"
 for p in '*/libstdc++-v3/src/.libs/libstdc++.a' '*/libgomp/.libs/libgomp.a' '*/libgcc/libgcc.a' '*/libgcc/libgcc_eh.a'; do
   f=$(find "$work/build" -path "$p" | head -1)
