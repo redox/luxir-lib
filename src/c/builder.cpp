@@ -1,13 +1,67 @@
-// luxir_builder_*: an index from Arrow batches (implemented by the builder task).
+// luxir_builder_*: Arrow batches to one index file (a bundle, bundle.h), with no LuxirNode.
+#include <memory_resource>
+#include <vector>
+
+#include "arrow_rows.h"
+#include "arrow_schema.h"
+#include "bundle.h"
 #include "internal.h"
+#include "node_free_writer.h"
+
+#include "luxir/api/build.h"
 
 using namespace luxir_c;
 
+namespace {
+
+constexpr int64_t CHUNK_ROWS = 16384;
+
+// A deep copy of the caller's ArrowSchema: batches arrive after luxir_builder_new returns.
+struct OwnedSchema {
+  std::string format, name;
+  std::vector<std::unique_ptr<OwnedSchema>> children;
+  std::vector<ArrowSchema*> childPointers;
+  ArrowSchema schema{};
+
+  explicit OwnedSchema(const ArrowSchema& from)
+      : format(from.format != nullptr ? from.format : ""), name(from.name != nullptr ? from.name : "") {
+    for (int64_t i = 0; i < from.n_children; i++) {
+      requireArg(from.children[i], "schema child");
+      children.push_back(std::make_unique<OwnedSchema>(*from.children[i]));
+      childPointers.push_back(&children.back()->schema);
+    }
+    schema.format = format.c_str();
+    schema.name = name.c_str();
+    schema.flags = from.flags;
+    schema.n_children = (int64_t)childPointers.size();
+    schema.children = childPointers.data();
+  }
+};
+
+}  // namespace
+
+struct luxir_builder {
+  std::string rowKey;
+  std::string schemaJson;
+  std::unique_ptr<OwnedSchema> schema;
+  std::unique_ptr<NodeFreeWriter> writer;
+  uint64_t numDocs = 0;
+  bool hasData = false;  // some row had a value besides its row key
+  bool finished = false;
+};
+
 extern "C" luxir_builder* luxir_builder_new(const struct ArrowSchema* schema, const luxir_build_options* options) {
-  return guardPtr<luxir_builder>([&]() -> luxir_builder* {
+  return guardPtr<luxir_builder>([&] {
     requireArg(schema, "schema");
     requireArg(options, "options");
-    notImplemented("luxir_builder_new");
+    requireArg(options->row_key_column, "options->row_key_column");
+    auto b = std::make_unique<luxir_builder>();
+    b->rowKey = options->row_key_column;
+    b->schemaJson = deriveSchemaJson(*schema, b->rowKey, options->schema_json != nullptr ? options->schema_json : "");
+    b->schema = std::make_unique<OwnedSchema>(*schema);
+    b->writer = std::make_unique<NodeFreeWriter>(b->schemaJson, options->memory_budget_mb,
+                                                 options->temp_dir != nullptr ? options->temp_dir : "");
+    return b.release();
   });
 }
 
@@ -22,7 +76,19 @@ extern "C" int luxir_builder_add(luxir_builder* builder, struct ArrowArray* batc
     } release{batch};
     requireArg(builder, "builder");
     requireArg(batch, "batch");
-    notImplemented("luxir_builder_add");
+    if (batch->release == nullptr) throw Error{LUXIR_E_INVALID_ARGUMENT, "batch is released"};
+    if (builder->finished) throw Error{LUXIR_E_INVALID_ARGUMENT, "builder is finished"};
+    for (int64_t start = 0; start < batch->length; start += CHUNK_ROWS) {
+      ArrowArray chunk = *batch;
+      chunk.offset = batch->offset + start;
+      chunk.length = std::min(CHUNK_ROWS, batch->length - start);
+      std::pmr::monotonic_buffer_resource mr;
+      auto* request = luxir::api::build::allocMessage<luxir::api::UpdateRequest>(mr);
+      appendRows(builder->schema->schema, chunk, builder->rowKey, *request, mr);
+      for (const auto& doc : request->docs) builder->hasData |= doc.fields.size() > 1;
+      builder->writer->submit(*request);
+      builder->numDocs += (uint64_t)chunk.length;
+    }
     return LUXIR_OK;
   });
 }
@@ -31,11 +97,21 @@ extern "C" int luxir_builder_finish(luxir_builder* builder, const luxir_writer* 
   return guard([&] {
     requireArg(builder, "builder");
     requireArg(out, "out");
-    notImplemented("luxir_builder_finish");
+    if (out->write == nullptr) throw Error{LUXIR_E_INVALID_ARGUMENT, "out->write is NULL"};
+    if (builder->finished) throw Error{LUXIR_E_INVALID_ARGUMENT, "builder is finished"};
+    builder->finished = true;
+    if (info != nullptr) *info = {builder->numDocs, 0, builder->schemaJson.c_str()};
+    if (!builder->hasData) return LUXIR_NO_DATA;
+    builder->writer->finish();
+    uint64_t bytes = 0;
+    writeBundle(builder->writer->dir(), *builder->writer->snapshot(), [&](const void* data, size_t len) {
+      if (int rc = out->write(out->ctx, data, len); rc != 0)
+        throw Error{LUXIR_E_IO, "write callback returned " + std::to_string(rc)};
+      bytes += len;
+    });
+    if (info != nullptr) info->bytes = bytes;
     return LUXIR_OK;
   });
 }
 
-extern "C" void luxir_builder_free(luxir_builder* builder) {
-  if (builder == nullptr) return;
-}
+extern "C" void luxir_builder_free(luxir_builder* builder) { delete builder; }
