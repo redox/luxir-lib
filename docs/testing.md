@@ -68,7 +68,10 @@ header's functions. The Linux run uses a clang image (`tools/capi-image`).
 ## CI
 
 `ci.yml` runs on every pull request and push to main: `check`, then `api`, `golden`
-and `examples` on the dev preset, and `parity` in two shards. `full.yml` runs nightly
+and `examples` on the dev preset, and `parity` in two shards. A parity shard
+(`--shard I/N`) is every Nth test suite, passed as a gtest filter: gtest's own
+`GTEST_SHARD_*` variables would reach the child processes some upstream tests re-exec
+for a single test, which then run nothing outside shard 1. `full.yml` runs nightly
 and on pull requests labeled `full-ci`: the asan build with api, golden and parity
 (four shards), the release build, `install`, and the vcpkg port built in manifest mode
 by `examples/vcpkg-consumer`. `upstream-watch.yml` opens an `upstream drift` issue when

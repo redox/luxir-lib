@@ -345,14 +345,22 @@ cmd_test() {
       test_install ;;
     parity)
       cmd_build "$preset" -- --target luxir_lib_parity_tests
+      local picked="" positive=""
+      [[ -n ${GTEST_FILTER:-} || " ${extra[*]+${extra[*]}} " == *" --gtest_filter"* ]] && picked=1
       if [[ -n $shard ]]; then
-        export GTEST_SHARD_INDEX=$(( ${shard%/*} - 1 )) GTEST_TOTAL_SHARDS=${shard#*/}
+        [[ -n $picked ]] && { echo "lx: --shard picks the tests itself: drop the gtest filter" >&2; exit 2; }
+        # A shard is every Nth suite, passed as a filter rather than gtest's GTEST_SHARD_*:
+        # tests that re-exec themselves for one test (upstream's TestProcess) inherit the
+        # environment, and a one-test run sharded again lands in shard 0 only.
+        positive=$("$dir/bin/luxir_test" --gtest_list_tests | awk -v i="${shard%/*}" -v n="${shard#*/}" '
+          /^[A-Za-z0-9_\/]+\.( |$)/ { if (k++ % n == i - 1) { printf "%s%s*", sep, $1; sep = ":" } }')
+        [[ -n $positive ]] || { echo "lx: shard $shard selects no test suite" >&2; exit 2; }
       fi
       # Known timing-flaky upstream tests are filtered out unless the caller picks tests.
-      if [[ -z ${GTEST_FILTER:-} && " ${extra[*]+${extra[*]}} " != *" --gtest_filter"* ]]; then
+      if [[ -z $picked ]]; then
         local flaky
         flaky=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$ROOT/sync/flaky-tests.txt" | paste -sd: -)
-        [[ -n $flaky ]] && export GTEST_FILTER="-$flaky"
+        [[ -n $positive || -n $flaky ]] && export GTEST_FILTER="$positive${flaky:+-$flaky}"
       fi
       "$dir/bin/luxir_test" "${GTEST_BRIEF[@]}" ${extra[@]+"${extra[@]}"} ;;
     all)
