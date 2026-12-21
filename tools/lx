@@ -21,10 +21,13 @@ Usage: tools/lx <command> [args]
   status                    pin, image, exclusion counts, configured build dirs
   build [preset] [-- args]  configure (if needed) and build; preset: dev (default), release, asan,
                             package (no tests, no jemalloc: what the vcpkg port builds),
-                            dist (release, no tests, no jemalloc: what the C archive ships from)
+                            dist (release, no tests, no jemalloc: what the C archive ships from),
+                            macos-dist (dist on this Mac, natively: the macOS C archive)
   test <suite> [--preset P] [--shard I/N] [-- gtest args]
                             suites: api, golden, examples, parity, install, all,
-                            gate (prelinked engine archive linked by clang from C)
+                            gate (prelinked engine archive linked by clang from C;
+                            --preset macos-dist: the macOS archive, natively)
+  setup                     macOS: check the native toolchain and install the macos-dist dependencies
   preset <name>             print the upstream preset and extra configure options for <name>
   shell [cmd...]            shell (or command) inside the upstream dev image
   image [pull]              print (or pull) the dev image for this machine
@@ -35,14 +38,23 @@ Usage: tools/lx <command> [args]
   help                      this text
 
 Build and test run inside the upstream dev image unless already inside one
-(LUXIR_LIB_IN_IMAGE=1 or /opt/vcpkg present). Logs go to build/<preset>.log.
+(LUXIR_LIB_IN_IMAGE=1 or, on Linux, /opt/vcpkg/installed present); macos-dist runs on
+the Mac itself, after tools/lx setup. Logs go to build/<preset>.log.
 HELP
 }
 
 # The host OS (Linux, Darwin); LX_HOST_OS overrides it for tests.
 host_os() { echo "${LX_HOST_OS:-$(uname -s)}"; }
 
-in_image() { [[ ${LUXIR_LIB_IN_IMAGE:-} == 1 || -d /opt/vcpkg/installed ]]; }
+# A Mac's native /opt/vcpkg (tools/lx setup) is not the dev image.
+in_image() { [[ ${LUXIR_LIB_IN_IMAGE:-} == 1 || ( $(host_os) == Linux && -d /opt/vcpkg/installed ) ]]; }
+
+# Presets built on the host, not in the dev image.
+native_preset() { [[ $1 == macos-dist ]]; }
+require_native() {
+  native_preset "$1" || return 0
+  [[ $(host_os) == Darwin ]] || { echo "lx: $1 runs on macOS (the Linux archive is dist)"; exit 1; }
+}
 
 image_arch() {
   case $(uname -m) in
@@ -86,7 +98,8 @@ upstream_preset() {
     asan) echo container-asan ;;
     package) echo container-debug ;;
     dist) echo container-release ;;
-    *) echo "lx: unknown preset '$1' (dev, release, asan, package, dist)" >&2; exit 2 ;;
+    macos-dist) echo macos-release ;;
+    *) echo "lx: unknown preset '$1' (dev, release, asan, package, dist, macos-dist)" >&2; exit 2 ;;
   esac
 }
 
@@ -119,6 +132,8 @@ ensure_pic() {
 preset_args() {
   case $1 in
     package) printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF ;;
+    macos-dist) printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF \
+      "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized" ;;
     dist)
       printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF \
         "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized"
@@ -199,9 +214,13 @@ consumer_test() {
 }
 
 test_gate() {
-  "$ROOT/tools/lx" build dist -- --target luxir_gate_prelinked
-  local args=(gate "$ROOT/tests/gate/consumer" "$ROOT/build/dist/luxir_c/libluxir_gate.a" "$ROOT/tests/gate/gate.h")
-  if in_capi_image; then
+  local preset=$1
+  [[ $preset == dist || $preset == macos-dist ]] || preset=dist
+  "$ROOT/tools/lx" build "$preset" -- --target luxir_gate_prelinked
+  local args=(gate "$ROOT/tests/gate/consumer" "$ROOT/build/$preset/luxir_c/libluxir_gate.a" "$ROOT/tests/gate/gate.h")
+  if [[ $preset == macos-dist ]]; then
+    consumer_test "${args[@]}"  # the Mac's own clang and Accelerate
+  elif in_capi_image; then
     consumer_test "${args[@]}"
   elif in_image; then
     echo "lx: test gate links with clang in the capi image: run it from the host"; exit 1
@@ -215,7 +234,8 @@ cmd_build() {
   local preset=dev
   [[ $# -gt 0 && $1 != -- ]] && { preset=$1; shift; }
   [[ ${1:-} == -- ]] && shift
-  in_image || run_in_image tools/lx build "$preset" -- "$@"
+  require_native "$preset"
+  native_preset "$preset" || in_image || run_in_image tools/lx build "$preset" -- "$@"
   local dir log ec=0
   dir=$(preset_dir "$preset")
   log="$ROOT/build/$preset.log"
@@ -248,7 +268,7 @@ cmd_test() {
       *) extra+=("$1"); shift ;;
     esac
   done
-  [[ $suite == gate ]] && { test_gate; return; }
+  [[ $suite == gate ]] && { test_gate "$preset"; return; }
   in_image || run_in_image tools/lx test "$suite" --preset "$preset" ${shard:+--shard "$shard"} -- ${extra[@]+"${extra[@]}"}
   local dir; dir=$(preset_dir "$preset")
   case $suite in
@@ -282,6 +302,38 @@ cmd_test() {
       done ;;
     *) echo "lx: unknown suite '$suite'"; exit 2 ;;
   esac
+}
+
+# The native macOS toolchain upstream's macos-release preset expects
+# (upstream/docs/dev/build-setup.md), with its vcpkg at the manifest's baseline.
+cmd_setup() {
+  if [[ $(host_os) != Darwin ]]; then
+    echo "lx: on Linux every build runs in the dev image; nothing to set up"; return 0
+  fi
+  local root=${LX_VCPKG_ROOT:-/opt/vcpkg} tool rev missing=0
+  for tool in gcc-16 g++-16 cmake ninja; do
+    command -v "$tool" >/dev/null || { echo "lx: $tool missing (brew install gcc cmake ninja pkg-config)"; missing=1; }
+  done
+  rev=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["builtin-baseline"])' "$ROOT/upstream/deps/vcpkg.json")
+  if [[ ! -d $root/.git ]]; then
+    echo "lx: no vcpkg at $root. It needs root once; run:"
+    echo "  sudo git clone https://github.com/microsoft/vcpkg.git $root"
+    echo "  sudo chown -R \"\$(id -un):\$(id -gn)\" $root"
+    echo "then tools/lx setup again."
+    return 1
+  fi
+  if [[ $(git -C "$root" rev-parse HEAD) != "$rev" || ! -x $root/vcpkg ]]; then
+    echo "lx: $root is not bootstrapped at upstream's baseline $rev; run:"
+    echo "  git -C $root fetch && git -C $root checkout --detach $rev && $root/bootstrap-vcpkg.sh -disableMetrics"
+    return 1
+  fi
+  [[ $missing == 0 ]] || return 1
+  # Only the Release install the macos-release preset reads (installed-native-release).
+  mkdir -p "$ROOT/build"
+  echo "lx: installing the macos-dist dependencies (log: build/setup.log)"
+  LUXIR_DEPS_VARIANTS=native-release "$ROOT/upstream/deps/make_deps.sh" "$root" >| "$ROOT/build/setup.log" 2>&1 \
+    || { tail -40 "$ROOT/build/setup.log"; echo "lx: setup failed (full log: build/setup.log)"; return 1; }
+  echo "lx: setup OK"
 }
 
 cmd_check() {
@@ -318,6 +370,7 @@ case $cmd in
   check) cmd_check ;;
   status) cmd_status ;;
   build) cmd_build "$@" ;;
+  setup) cmd_setup ;;
   test) cmd_test "$@" ;;
   preset) echo "$(upstream_preset "${1:?preset name}") $(preset_args "$1" | paste -sd' ' -)" ;;
   _consumer) n=$1 src=$2 a=$3 h=$4; consumer_test "$n" "$ROOT/$src" "$ROOT/$a" "$ROOT/$h" ;;

@@ -52,5 +52,29 @@ class LxPresetTest(unittest.TestCase):
         self.assertRegex(out, r"-DLUXIR_LIB_PIC_RUNTIME=/luxir-lib-cache/pic/runtime-[a-z0-9]+-[0-9a-f]{12}")
 
 
+class LxMacosTest(unittest.TestCase):
+    def test_darwin_macos_dist_preset(self):
+        r = lx("preset", "macos-dist", LX_HOST_OS="Darwin")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "macos-release -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF "
+                         "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized")
+
+    def test_macos_dist_needs_macos(self):
+        r = lx("build", "macos-dist", LX_HOST_OS="Linux")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("runs on macOS", r.stdout + r.stderr)
+
+    def test_setup_on_linux_needs_nothing(self):
+        r = lx("setup", LX_HOST_OS="Linux")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("dev image", r.stdout)
+
+    def test_setup_on_macos_without_vcpkg_prints_the_commands(self):
+        r = lx("setup", LX_HOST_OS="Darwin", LX_VCPKG_ROOT="/nonexistent/vcpkg")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("sudo git clone https://github.com/microsoft/vcpkg.git /nonexistent/vcpkg", r.stdout)
+        self.assertIn("sudo chown", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
