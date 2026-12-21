@@ -1,9 +1,15 @@
 /* The error model, the version string and NULL handling of every entry point. */
 #include <ctype.h>
 #include <pthread.h>
+#include <spawn.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "harness.h"
+
+extern char** environ;
 
 LX_TEST(test_version_names_upstream_commit) {
   const char* v = luxir_version();
@@ -75,4 +81,34 @@ LX_TEST(test_error_is_per_thread) {
   LX_CHECK_EQ_INT(codes[0], LUXIR_E_INVALID_ARGUMENT); /* the failing thread saw its error */
   LX_CHECK_EQ_INT(codes[1], LUXIR_OK);                 /* the watching thread did not */
   LX_CHECK(codes[2]);
+}
+
+/* The engine's log goes to stderr, never into a host's stdout: a fresh process (the
+ * suite again, as lx_stdout_probe) builds, opens and searches with stdout on a pipe. */
+LX_TEST(test_engine_never_writes_stdout) {
+  int fds[2];
+  LX_REQUIRE(pipe(fds) == 0);
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, fds[1], 1);
+  posix_spawn_file_actions_addclose(&actions, fds[0]);
+  posix_spawn_file_actions_addclose(&actions, fds[1]);
+  char* argv[] = {(char*)lx_argv0, NULL};
+  setenv("LX_STDOUT_PROBE", "1", 1);
+  pid_t pid;
+  int spawned = posix_spawn(&pid, lx_argv0, &actions, NULL, argv, environ);
+  unsetenv("LX_STDOUT_PROBE");
+  posix_spawn_file_actions_destroy(&actions);
+  close(fds[1]);
+  char out[4096];
+  size_t len = 0;
+  ssize_t n;
+  while (spawned == 0 && (n = read(fds[0], out + len, sizeof out - 1 - len)) > 0) len += (size_t)n;
+  close(fds[0]);
+  out[len] = 0;
+  LX_REQUIRE(spawned == 0);
+  int status = 0;
+  LX_REQUIRE(waitpid(pid, &status, 0) == pid);
+  LX_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  if (len != 0) lx_fail(__FILE__, __LINE__, "stdout: %s", out);
 }

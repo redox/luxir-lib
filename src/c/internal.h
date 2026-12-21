@@ -21,11 +21,15 @@ struct Error {
 int fail(int code, std::string message);
 // Clears the calling thread's error (LUXIR_OK, "").
 void clearError();
+// Once per process: the engine's log (spdlog's default logger, stdout at info) goes to
+// stderr at warn and above, so a host's stdout carries only what the host writes.
+void quietLog() noexcept;
 
 // Runs body (returning a status); exceptions become error codes. LUXIR_OK clears the error.
 template <class F>
 int guard(F&& body) noexcept {
   try {
+    quietLog();
     int rc = std::forward<F>(body)();
     if (rc == LUXIR_OK || rc == LUXIR_NO_DATA) clearError();
     return rc;

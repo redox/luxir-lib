@@ -388,3 +388,20 @@ int lx_thread_count_settled(int expected) {
   }
   return n;
 }
+
+int lx_stdout_probe(void) {
+  lx_index_fixture f;
+  lx_build_fixture(100, &f);
+  lx_mem_reader r;
+  luxir_index* index = lx_open_fixture(&f, &r);
+  const char* json = "{\"match\":{\"title\":\"round\"}}";
+  luxir_query* q = luxir_query_prepare(f.schema_json, json, strlen(json));
+  luxir_search_options o = {0};
+  luxir_hits* hits = NULL;
+  int rc = index != NULL && q != NULL ? luxir_search(index, q, &o, &hits) : -1;
+  luxir_hits_free(hits);
+  luxir_query_free(q);
+  luxir_index_close(index);
+  lx_fixture_free(&f);
+  return rc == LUXIR_OK ? 0 : 1;
+}

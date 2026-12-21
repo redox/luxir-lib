@@ -14,6 +14,7 @@ static struct {
 } tests[LX_MAX_TESTS];
 static int num_tests;
 static int current_failed;
+const char* lx_argv0;
 
 void lx_register(const char* name, lx_test_fn fn) {
   if (num_tests == LX_MAX_TESTS) {
@@ -36,6 +37,8 @@ void lx_fail(const char* file, int line, const char* fmt, ...) {
 }
 
 int main(int argc, char** argv) {
+  lx_argv0 = argv[0];
+  if (getenv("LX_STDOUT_PROBE") != NULL) return lx_stdout_probe();
 #if defined(__APPLE__)
   /* Accelerate runs its own threads; the thread-count tests count ours. */
   setenv("VECLIB_MAXIMUM_THREADS", "1", 1);

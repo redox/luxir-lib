@@ -10,6 +10,11 @@
 #include <luxir_lib/luxir.h>
 
 typedef void (*lx_test_fn)(void);
+/* argv[0] of the suite, for tests that run it again as a child process. */
+extern const char* lx_argv0;
+/* With LX_STDOUT_PROBE=1 in its environment the suite runs no test: main returns
+ * lx_stdout_probe() (fixtures.c), which uses the engine for the first time in the process. */
+int lx_stdout_probe(void);
 void lx_register(const char* name, lx_test_fn fn);
 void lx_fail(const char* file, int line, const char* fmt, ...) __attribute__((format(printf, 3, 4)));
 
