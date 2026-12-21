@@ -189,7 +189,7 @@ cmd_test() {
 
 cmd_check() {
   local d out
-  for d in tools/drift tools/sync; do
+  for d in tools/drift tools/sync tools/prelink; do
     compgen -G "$d/test_*.py" >/dev/null || continue
     if ! out=$(python3 -m unittest discover -q -s "$d" 2>&1); then
       echo "$out"; echo "lx: $d unit tests failed"; exit 1
