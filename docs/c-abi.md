@@ -107,7 +107,9 @@ reads no postings. The `luxir_hits` arrays belong to the caller until
 - On macOS, Accelerate (vector math) runs its own threads; `VECLIB_MAXIMUM_THREADS=1`
   keeps them off.
 - The build holds at most about `memory_budget_mb` (default 512) of index data before
-  flushing, to `temp_dir` when one is given. A search allocates per call and frees
+  flushing, to `temp_dir` when one is given. `luxir_builder_finish` merges the flushed
+  segments into one with no cap: that workspace grows with the index (about 12 MB for
+  200,000 documents of 30 words), whatever the budget. A search allocates per call and frees
   before returning, except the hits.
 - Reads go through one process-wide cache of index bytes, 512 MiB, that every open
   index shares. Closing an index does not empty it: its entries stay until newer reads

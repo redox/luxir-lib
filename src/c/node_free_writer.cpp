@@ -118,6 +118,10 @@ void NodeFreeWriter::finish() {
   std::string_view json = R"({"commit":{"max_segments":1,"build_aux_indexes":["*"]}})";
   if (!luxir::api::read_json(*request, luxir::api::build::arenaStr(mr, json), mr, &error))
     throw Error{LUXIR_E_INTERNAL, "commit: " + error};
+  // The budget bounds what ingestion holds between flushes. The final merge into one
+  // segment needs workspace that grows with the index (upstream refuses a merge whose
+  // serial workspace exceeds the cap), so it runs uncapped.
+  ramBudget->setTotalBytes(0);
   run(*request);
 }
 

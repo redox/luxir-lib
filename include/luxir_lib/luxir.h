@@ -92,7 +92,7 @@ typedef struct {
   const char* row_key_column; /* required: UInt64 or Int64, non-null */
   const char* schema_json;    /* optional: {"fields":{"<column>":{<field def>}}} overrides */
   const char* temp_dir;       /* optional: spill directory; NULL = RAM */
-  uint32_t memory_budget_mb;  /* 0 = 512 */
+  uint32_t memory_budget_mb;  /* 0 = 512; bounds ingestion, not the final merge */
 } luxir_build_options;
 
 /* schema_json is owned by the builder and valid until luxir_builder_free. */

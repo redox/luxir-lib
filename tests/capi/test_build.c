@@ -150,6 +150,61 @@ LX_TEST(test_build_unsupported_type) {
   batch.release(&batch);
 }
 
+/* rid and a body of `words` words, so a merge has postings to work through. */
+static int add_bodies(luxir_builder* b, uint64_t start, size_t n, int words) {
+  uint64_t* rids = calloc(n, sizeof *rids);
+  char** bodies = calloc(n, sizeof *bodies);
+  uint64_t x = start * 2654435761u + 1;
+  for (size_t i = 0; i < n; i++) {
+    rids[i] = start + i;
+    bodies[i] = malloc((size_t)words * 8 + 1);
+    char* p = bodies[i];
+    for (int w = 0; w < words; w++) {
+      x = x * 6364136223846793005ull + 1442695040888963407ull;
+      p += sprintf(p, "w%u ", (unsigned)((x >> 33) % 50000));
+    }
+  }
+  lx_columns cols = {0};
+  lx_columns_add(&cols, lx_col_u64("rid", rids, n));
+  lx_columns_add(&cols, lx_col_utf8("body", (const char* const*)bodies, n));
+  struct ArrowSchema schema;
+  struct ArrowArray batch;
+  lx_batch_export(&cols, &schema, &batch);
+  for (size_t i = 0; i < n; i++) free(bodies[i]);
+  free(bodies);
+  free(rids);
+  int rc = b ? luxir_builder_add(b, &batch) : LUXIR_OK;
+  if (!b) batch.release(&batch);
+  schema.release(&schema);
+  return rc;
+}
+
+/* The budget bounds the data held between flushes; the final merge into one segment
+ * needs workspace that grows with the index, and must not fail the build. */
+LX_TEST(test_build_final_merge_may_exceed_the_budget) {
+  uint64_t rid[1] = {0};
+  const char* body[1] = {"x"};
+  lx_columns cols = {0};
+  lx_columns_add(&cols, lx_col_u64("rid", rid, 1));
+  lx_columns_add(&cols, lx_col_utf8("body", body, 1));
+  struct ArrowSchema schema;
+  struct ArrowArray batch;
+  lx_batch_export(&cols, &schema, &batch);
+  luxir_build_options options = {.row_key_column = "rid", .memory_budget_mb = 1};
+  luxir_builder* b = luxir_builder_new(&schema, &options);
+  schema.release(&schema);
+  batch.release(&batch);
+  LX_REQUIRE(b != NULL);
+  for (int i = 0; i < 20; i++) LX_CHECK_STATUS(add_bodies(b, (uint64_t)i * 10000, 10000, 30), LUXIR_OK);
+  lx_mem_writer w;
+  lx_mem_writer_init(&w);
+  luxir_build_info info = {0};
+  LX_CHECK_STATUS(luxir_builder_finish(b, &w.writer, &info), LUXIR_OK);
+  LX_CHECK_EQ_INT(info.num_docs, 200000);
+  luxir_builder_free(b);
+  lx_mem_writer_free(&w);
+}
+
 LX_TEST(test_build_small_budget_still_one_file) {
   luxir_build_options options = {.row_key_column = "rid", .memory_budget_mb = 1};
   luxir_builder* b = new_builder(&options);
