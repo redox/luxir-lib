@@ -8,8 +8,9 @@
 # only the target libraries are kept, and each must define the stock one's symbols.
 # GMP, MPFR and MPC are built in-tree from GCC's own checksummed list
 # (contrib/download_prerequisites): the x86-64 image's compiler is a prebuilt
-# release with no development headers for them. Only C and C++ are configured: the
-# target libraries kept are the same, and the front ends are not needed.
+# release with no development headers for them. Only C and C++, and no multilib (that
+# compiler also builds 32-bit libraries, and the image has no 32-bit libc headers):
+# the 64-bit target libraries kept are the same, and the rest is not needed.
 #   tools/pic/runtime.sh OUT_DIR   (inside the dev image; tools/lx build dist runs it)
 set -euo pipefail
 out=${1:?usage: runtime.sh OUT_DIR}
@@ -33,11 +34,11 @@ args=()
 for a in "$@"; do
   case $a in
     --prefix=*|--libdir=*|--enable-libsanitizer|--enable-bootstrap|--enable-languages=*) ;;
-    --with-gmp*|--with-mpfr*|--with-mpc*|--with-isl*) ;;
+    --with-gmp*|--with-mpfr*|--with-mpc*|--with-isl*|--enable-multilib|--disable-multilib|--with-multilib-list=*) ;;
     *) args+=("$a") ;;
   esac
 done
-args+=(--prefix="$work/prefix" --disable-libsanitizer --disable-bootstrap --enable-languages=c,c++
+args+=(--prefix="$work/prefix" --disable-libsanitizer --disable-bootstrap --enable-languages=c,c++ --disable-multilib
   "CFLAGS_FOR_TARGET=-g -O2 -fPIC" "CXXFLAGS_FOR_TARGET=-g -O2 -fPIC")
 jobs=$("$root/upstream/tools/build-jobs" 2500)
 cd "$work/build"
