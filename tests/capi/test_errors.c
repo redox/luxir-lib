@@ -1,0 +1,78 @@
+/* The error model, the version string and NULL handling of every entry point. */
+#include <ctype.h>
+#include <pthread.h>
+#include <string.h>
+
+#include "harness.h"
+
+LX_TEST(test_version_names_upstream_commit) {
+  const char* v = luxir_version();
+  LX_REQUIRE(v != NULL);
+  const char* plus = strchr(v, '+');
+  LX_REQUIRE(plus != NULL);
+  LX_CHECK(plus > v); /* a luxir-lib version before the + */
+  LX_CHECK_EQ_INT(strlen(plus + 1), 40);
+  for (const char* c = plus + 1; *c; c++) LX_CHECK(isxdigit((unsigned char)*c));
+  LX_CHECK(strcmp(plus + 1, LX_UPSTREAM_COMMIT) == 0);
+}
+
+LX_TEST(test_null_arguments_are_invalid) {
+  LX_CHECK(luxir_index_open(NULL) == NULL);
+  LX_CHECK_EQ_INT(luxir_last_error_code(), LUXIR_E_INVALID_ARGUMENT);
+  LX_CHECK(strlen(luxir_last_error_message()) > 0);
+
+  LX_CHECK(luxir_query_prepare(NULL, "{}", 2) == NULL);
+  LX_CHECK_EQ_INT(luxir_last_error_code(), LUXIR_E_INVALID_ARGUMENT);
+  LX_CHECK(strlen(luxir_last_error_message()) > 0);
+
+  luxir_build_options options = {0};
+  LX_CHECK(luxir_builder_new(NULL, &options) == NULL);
+  LX_CHECK_EQ_INT(luxir_last_error_code(), LUXIR_E_INVALID_ARGUMENT);
+  LX_CHECK_STATUS(luxir_builder_add(NULL, NULL), LUXIR_E_INVALID_ARGUMENT);
+  LX_CHECK_STATUS(luxir_builder_finish(NULL, NULL, NULL), LUXIR_E_INVALID_ARGUMENT);
+  luxir_index_info info;
+  LX_CHECK_STATUS(luxir_index_info_get(NULL, &info), LUXIR_E_INVALID_ARGUMENT);
+  LX_CHECK(luxir_query_splits_by_doc_range(NULL) < 0);
+  LX_CHECK(luxir_query_counts_without_postings(NULL) < 0);
+  luxir_hits* hits = NULL;
+  LX_CHECK_STATUS(luxir_search(NULL, NULL, NULL, &hits), LUXIR_E_INVALID_ARGUMENT);
+  LX_CHECK(hits == NULL);
+  uint64_t count = 7;
+  LX_CHECK_STATUS(luxir_count(NULL, NULL, 0, 0, &count), LUXIR_E_INVALID_ARGUMENT);
+}
+
+LX_TEST(test_free_functions_accept_null) {
+  luxir_builder_free(NULL);
+  luxir_index_close(NULL);
+  luxir_query_free(NULL);
+  luxir_hits_free(NULL);
+}
+
+static void* fail_on_this_thread(void* unused) {
+  (void)unused;
+  luxir_index_open(NULL);
+  return (void*)(intptr_t)luxir_last_error_code();
+}
+
+/* A fresh thread: its error state is LUXIR_OK until it fails itself. */
+static void* watch_other_thread_fail(void* out) {
+  pthread_t t;
+  void* other = NULL;
+  pthread_create(&t, NULL, fail_on_this_thread, NULL);
+  pthread_join(t, &other);
+  int* codes = (int*)out;
+  codes[0] = (int)(intptr_t)other;
+  codes[1] = luxir_last_error_code();
+  codes[2] = luxir_last_error_message()[0] == '\0';
+  return NULL;
+}
+
+LX_TEST(test_error_is_per_thread) {
+  int codes[3] = {0, -100, 0};
+  pthread_t t;
+  pthread_create(&t, NULL, watch_other_thread_fail, codes);
+  pthread_join(t, NULL);
+  LX_CHECK_EQ_INT(codes[0], LUXIR_E_INVALID_ARGUMENT); /* the failing thread saw its error */
+  LX_CHECK_EQ_INT(codes[1], LUXIR_OK);                 /* the watching thread did not */
+  LX_CHECK(codes[2]);
+}

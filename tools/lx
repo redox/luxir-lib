@@ -24,7 +24,7 @@ Usage: tools/lx <command> [args]
                             dist (release, no tests, no jemalloc: what the C archive ships from),
                             macos-dist (dist on this Mac, natively: the macOS C archive)
   test <suite> [--preset P] [--shard I/N] [-- gtest args]
-                            suites: api, golden, examples, parity, install, all,
+                            suites: api, capi, golden, examples, parity, install, all,
                             gate (prelinked engine archive linked by clang from C;
                             --preset macos-dist: the macOS archive, natively)
   setup                     macOS: check the native toolchain and install the macos-dist dependencies
@@ -279,6 +279,10 @@ cmd_test() {
         export GTEST_SHARD_INDEX=$(( ${shard%/*} - 1 )) GTEST_TOTAL_SHARDS=${shard#*/}
       fi
       "$dir/bin/luxir_lib_${suite}_tests" "${GTEST_BRIEF[@]}" ${extra[@]+"${extra[@]}"} ;;
+    capi)
+      # The C suite; `-- NAME` runs the tests whose name contains NAME.
+      cmd_build "$preset" -- --target luxir_lib_capi_tests
+      "$dir/bin/luxir_lib_capi_tests" ${extra[@]+"${extra[@]}"} ;;
     examples)
       cmd_build "$preset" -- --target luxir_lib_examples_tests
       ctest --test-dir "$dir" -L "^examples\$" --output-on-failure ${extra[@]+"${extra[@]}"} ;;
@@ -297,7 +301,7 @@ cmd_test() {
       fi
       "$dir/bin/luxir_test" "${GTEST_BRIEF[@]}" ${extra[@]+"${extra[@]}"} ;;
     all)
-      for s in api golden examples parity install; do
+      for s in api capi golden examples parity install; do
         echo "== $s"; LUXIR_LIB_IN_IMAGE=1 "$ROOT/tools/lx" test "$s" --preset "$preset"
       done ;;
     *) echo "lx: unknown suite '$suite'"; exit 2 ;;

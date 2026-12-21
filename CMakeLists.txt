@@ -22,6 +22,7 @@ target_link_libraries(luxir_lib_engine INTERFACE luxir_lib luxir_plugins)
 
 include("${CMAKE_CURRENT_LIST_DIR}/src/CMakeLists.txt")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/LuxirInstall.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/src/c/CMakeLists.txt")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/LuxirCArchive.cmake")
 if(NOT LUXIR_JEMALLOC)
   include("${CMAKE_CURRENT_LIST_DIR}/tests/gate/CMakeLists.txt")

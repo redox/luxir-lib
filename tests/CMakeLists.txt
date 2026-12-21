@@ -19,5 +19,6 @@ function(luxir_lib_add_suite suite)
 endfunction()
 
 include("${CMAKE_CURRENT_LIST_DIR}/api/CMakeLists.txt")
+include("${CMAKE_CURRENT_LIST_DIR}/capi/CMakeLists.txt")
 include("${CMAKE_CURRENT_LIST_DIR}/golden/CMakeLists.txt")
 include("${CMAKE_CURRENT_LIST_DIR}/parity/CMakeLists.txt")
