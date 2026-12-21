@@ -1,5 +1,6 @@
 # Every pull request and push to main: repository invariants, the public API, golden
-# cases and the example on the dev preset, and upstream's engine tests (sharded).
+# cases and the example on the dev preset, upstream's engine tests (sharded), and the
+# prelinked C archive built and linked from C on Linux x64 and macOS arm64.
 name: ci
 
 on:
@@ -99,3 +100,91 @@ jobs:
         with:
           path: ${{ steps.setup.outputs.cache-dir }}/ccache
           key: ccache-parity-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+
+  # The prelinked C archive: built from the engine, then linked by clang from C into a
+  # PIE executable and a dlopen()ed shared library (tools/lx test gate).
+  c-archive:
+    needs: drift
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            preset: dist
+          - os: macos-15
+            preset: macos-dist
+    env:
+      PRESET: ${{ matrix.preset }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - id: setup
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/setup
+        with:
+          preset: dist
+      # The PIC GCC runtime and dependency builds (tools/pic) take hours cold; cache
+      # the runtime and vcpkg's binary archives, from which the dependencies reinstall.
+      - id: pic-key
+        if: runner.os == 'Linux'
+        env:
+          IMAGE_KEY: ${{ steps.setup.outputs.image-key }}
+        run: |
+          echo "key=pic-${RUNNER_ARCH}-$(python3 tools/pic/key.py runtime . "$IMAGE_KEY")-$(python3 tools/pic/key.py deps . "$IMAGE_KEY")" >> "$GITHUB_OUTPUT"
+      - id: pic-cache
+        if: runner.os == 'Linux'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.setup.outputs.cache-dir }}/pic/runtime-*
+            ${{ steps.setup.outputs.cache-dir }}/pic/vcpkg-archives
+          key: ${{ steps.pic-key.outputs.key }}
+          restore-keys: pic-${{ runner.arch }}-
+      - id: setup-macos
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/setup-macos
+      - name: tools/lx build ${{ matrix.preset }}
+        run: tools/lx build "$PRESET" -- --target luxir_gate_prelinked
+      - name: Save the PIC builds
+        if: always() && runner.os == 'Linux' && steps.pic-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ steps.setup.outputs.cache-dir }}/pic/runtime-*
+            ${{ steps.setup.outputs.cache-dir }}/pic/vcpkg-archives
+          key: ${{ steps.pic-key.outputs.key }}
+      - name: Save the vcpkg binary cache
+        if: always() && runner.os == 'macOS'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: vcpkg-macos-${{ hashFiles('upstream/deps/vcpkg.json', 'upstream/deps/triplets/**', 'upstream/deps/ports/**') }}-${{ github.run_id }}
+      - name: tools/lx test gate --preset ${{ matrix.preset }}
+        run: tools/lx test gate --preset "$PRESET"
+      - name: Save ccache (Linux)
+        if: always() && github.event_name == 'push' && runner.os == 'Linux'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.setup.outputs.cache-dir }}/ccache
+          key: ccache-dist-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+      - name: Save ccache (macOS)
+        if: always() && github.event_name == 'push' && runner.os == 'macOS'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.setup-macos.outputs.ccache-dir }}
+          key: ccache-dist-macos-15-${{ steps.setup-macos.outputs.image-key }}-${{ github.sha }}
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: c-archive-${{ matrix.preset }}-logs
+          path: |
+            build/${{ matrix.preset }}.log
+            build/pic-*.log
+            build/setup.log
+            build/capi-consumer/*.log
+          if-no-files-found: ignore
