@@ -8,6 +8,8 @@
 #   ${CMAKE_BINARY_DIR}/luxir_c/lib<name>.a instead of an executable.
 #
 # Never with jemalloc: the archive must not bring an allocator into the host.
+# LUXIR_LIB_PIC_RUNTIME: GCC runtime archives rebuilt as PIC (tools/pic/runtime.sh).
+set(LUXIR_LIB_PIC_RUNTIME "" CACHE PATH "PIC GCC runtime archives for the prelink (Linux dist)")
 
 function(luxir_lib_prelink name)
   cmake_parse_arguments(PRELINK "" "HEADER" "LINK" ${ARGN})
@@ -24,9 +26,13 @@ function(luxir_lib_prelink name)
     set(platform linux)
   endif()
   set(archive "${CMAKE_BINARY_DIR}/luxir_c/lib${name}.a")
+  set(runtime "")
+  if(LUXIR_LIB_PIC_RUNTIME)
+    set(runtime "--runtime-dir ${LUXIR_LIB_PIC_RUNTIME}")
+  endif()
   add_executable(${name}_prelinked EXCLUDE_FROM_ALL "${LUXIR_LIB_ROOT}/src/c/prelink_anchor.c")
   target_link_libraries(${name}_prelinked PRIVATE ${PRELINK_LINK})
   set_target_properties(${name}_prelinked PROPERTIES
     LINKER_LANGUAGE CXX
-    RULE_LAUNCH_LINK "python3 ${LUXIR_LIB_ROOT}/tools/prelink/prelink.py --platform ${platform} --header ${header} --archive ${archive} --")
+    RULE_LAUNCH_LINK "python3 ${LUXIR_LIB_ROOT}/tools/prelink/prelink.py --platform ${platform} --header ${header} --archive ${archive} ${runtime} --")
 endfunction()

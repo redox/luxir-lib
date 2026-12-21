@@ -37,8 +37,19 @@ class LxPresetTest(unittest.TestCase):
     def test_dist_preset_maps_to_release(self):
         r = lx("preset", "dist", LX_HOST_OS="Linux")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip(), "container-release -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF "
-                         "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized")
+        self.assertTrue(r.stdout.startswith("container-release -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF "
+                                            "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized "),
+                        r.stdout)
+
+    def test_linux_dist_builds_position_independent(self):
+        out = lx("preset", "dist", LX_HOST_OS="Linux").stdout
+        triplet = {"arm64": "arm64-linux-luxir-v8", "aarch64": "arm64-linux-luxir-v8"}.get(os.uname().machine,
+                                                                                         "x64-linux-luxir-v2")
+        self.assertIn("-DCMAKE_POSITION_INDEPENDENT_CODE=ON", out)
+        self.assertIn(f"-DVCPKG_TARGET_TRIPLET={triplet}-pic", out)
+        self.assertIn(f"-DVCPKG_HOST_TRIPLET={triplet}-pic", out)
+        self.assertRegex(out, r"-DVCPKG_INSTALLED_DIR=/luxir-lib-cache/pic/deps-[a-z0-9]+-[0-9a-f]{12}/installed")
+        self.assertRegex(out, r"-DLUXIR_LIB_PIC_RUNTIME=/luxir-lib-cache/pic/runtime-[a-z0-9]+-[0-9a-f]{12}")
 
 
 if __name__ == "__main__":

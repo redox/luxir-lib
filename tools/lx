@@ -90,6 +90,28 @@ upstream_preset() {
   esac
 }
 
+# The dev image's dependency triplet (upstream .devcontainer/Dockerfile).
+container_triplet() {
+  if [[ -n ${LUXIR_CONTAINER_TRIPLET:-} ]]; then echo "$LUXIR_CONTAINER_TRIPLET"; return; fi
+  case $(image_arch) in amd64) echo x64-linux-luxir-v2 ;; arm64) echo arm64-linux-luxir-v8 ;; esac
+}
+
+# Position-independent inputs of the Linux dist build (tools/pic), under the cache
+# mount the dev image sees (run_in_image), keyed by what they are built from.
+PIC_ROOT=/luxir-lib-cache/pic
+pic_dir() { echo "$PIC_ROOT/$1-$(image_arch)-$(python3 "$ROOT/tools/pic/key.py" "$1" "$ROOT" "$DEV_IMAGE_KEY")"; }
+
+# Builds what is missing (a cold build takes hours; then cached in LUXIR_LIB_CACHE_DIR).
+ensure_pic() {
+  local kind dir log
+  for kind in runtime deps; do
+    dir=$(pic_dir "$kind"); log="$ROOT/build/pic-$kind.log"
+    [[ -f $dir/.done ]] && continue
+    echo "lx: building PIC $kind into $dir (log: build/pic-$kind.log)"
+    "$ROOT/tools/pic/$kind.sh" "$dir" > "$log" 2>&1 || { tail -40 "$log"; echo "lx: PIC $kind build failed"; exit 1; }
+  done
+}
+
 # Extra configure options per preset, one per line. package: what the vcpkg port
 # builds (no tests, no jemalloc), so `lx test install` checks the installable package.
 # dist: what the C archive ships from; -g1 (upstream's base-release level) instead of
@@ -97,8 +119,16 @@ upstream_preset() {
 preset_args() {
   case $1 in
     package) printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF ;;
-    dist) printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF \
-      "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized" ;;
+    dist)
+      printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF \
+        "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized"
+      # Linux: PIE executables and shared libraries link the archive, so every input is PIC.
+      if [[ $(host_os) == Linux ]]; then
+        printf '%s\n' -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+          "-DVCPKG_INSTALLED_DIR=$(pic_dir deps)/installed" \
+          "-DVCPKG_TARGET_TRIPLET=$(container_triplet)-pic" "-DVCPKG_HOST_TRIPLET=$(container_triplet)-pic" \
+          "-DLUXIR_LIB_PIC_RUNTIME=$(pic_dir runtime)"
+      fi ;;
   esac
 }
 
@@ -150,7 +180,7 @@ run_in_capi_image() {
     --env HOME="$CONTAINER_ROOT/build/home" --env LUXIR_LIB_IN_CAPI_IMAGE=1 "$ref" "$@"
 }
 
-# Configure, build and run a C consumer of a prelinked archive with clang, then check
+# Configure, build and run (ctest) a C consumer of a prelinked archive with clang, then check
 # the archive's global symbols against its header. Runs in the capi image.
 consumer_test() {
   local name=$1 src=$2 archive=$3 header=$4 out log
@@ -159,9 +189,12 @@ consumer_test() {
   [[ -f $archive ]] || { echo "lx: $archive missing (build the dist preset first)"; exit 1; }
   cmake -S "$src" -B "$out" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang \
     -DLUXIR_ARCHIVE="$archive" > "$log" 2>&1 || { tail -40 "$log"; echo "lx: $name consumer configure failed"; exit 1; }
-  cmake --build "$out" >> "$log" 2>&1 \
+  # One link at a time: each pulls in the whole engine (hundreds of MB of objects).
+  cmake --build "$out" -j 1 >> "$log" 2>&1 \
     || { grep -n -m 40 -E "error|undefined" "$log"; echo "lx: $name consumer link failed (full log: ${log#"$ROOT"/})"; exit 1; }
-  "$out/${name}_consumer" || { echo "lx: $name consumer failed"; exit 1; }
+  ctest --test-dir "$out" --output-on-failure -V >> "$log" 2>&1 \
+    || { grep -E "Test +#|gate|Failed|\*\*\*" "$log" | tail -30; echo "lx: $name consumer tests failed (full log: ${log#"$ROOT"/})"; exit 1; }
+  grep -E "^[0-9]+: gate|tests passed" "$log" | sed 's/^[0-9]*: //'
   python3 "$ROOT/tools/prelink/check_archive.py" --header "$header" "$archive"
 }
 
@@ -187,8 +220,12 @@ cmd_build() {
   dir=$(preset_dir "$preset")
   log="$ROOT/build/$preset.log"
   mkdir -p "$ROOT/build"
-  if [[ ! -f $dir/build.ninja ]]; then
+  [[ $preset == dist && $(host_os) == Linux ]] && ensure_pic
+  # Reconfigure when the preset's options change (a PIC input rebuilt under a new key).
+  local args; args=$(preset_args "$preset")
+  if [[ ! -f $dir/build.ninja || $(cat "$dir/.lx-preset-args" 2>/dev/null) != "$args" ]]; then
     configure "$preset" > "$log" 2>&1 || { tail -60 "$log"; echo "lx: configure failed (full log: build/$preset.log)"; exit 1; }
+    printf '%s' "$args" >| "$dir/.lx-preset-args"
   fi
   cmake --build "$dir" "$@" >> "$log" 2>&1 || ec=$?
   grep -n "warning:" "$log" | grep -v '^.*upstream/deps/' | head -40 || true

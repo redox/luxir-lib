@@ -99,6 +99,28 @@ class PrelinkTest(unittest.TestCase):
         self.assertIn(str(self.dir / "libzstd.a"), ld)
         self.assertEqual(ld.count("/gcc/libgomp.a"), 1)
 
+    def test_runtime_dir_overrides_compiler_libraries(self):
+        rt = self.dir / "rt"
+        rt.mkdir()
+        (rt / "libstdc++.a").write_bytes(b"!<arch>\n")
+        (rt / "libgomp.a").write_bytes(b"!<arch>\n")
+        paths = prelink.with_runtime_dir(dict(RUNTIME), str(rt))
+        self.assertEqual(paths["libstdc++.a"], str(rt / "libstdc++.a"))
+        self.assertEqual(paths["libgcc.a"], "/gcc/libgcc.a")
+        find = prelink.runtime_dir_finder(str(rt), {"quadmath": "/gcc/libquadmath.a"}.get)
+        self.assertEqual(find("gomp"), str(rt / "libgomp.a"))
+        self.assertEqual(find("quadmath"), "/gcc/libquadmath.a")
+
+    def test_runtime_dir_replaces_full_path_runtime_archives(self):
+        rt = self.dir / "rt"
+        rt.mkdir()
+        (rt / "libgomp.a").write_bytes(b"!<arch>\n")
+        argv = ["g++", "a.o", "-o", "bin/x", "/opt/gcc/lib64/libgomp.a", "libfoo.a"]
+        ld = ld_command(prelink.plan_prelink(argv, "linux", [], RUNTIME, "out/libx.a", runtime_dir=str(rt)))
+        self.assertIn(str(rt / "libgomp.a"), ld)
+        self.assertNotIn("/opt/gcc/lib64/libgomp.a", ld)
+        self.assertIn("libfoo.a", ld)
+
     def test_ununique_rewrites_bindings(self):
         path = self.dir / "x.o"
         path.write_bytes(elf_with_symbols([10, 0]))
