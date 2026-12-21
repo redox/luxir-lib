@@ -6,6 +6,10 @@
 # target libraries compiled with -fPIC (not --with-pic: that defines PIC, which turns
 # libgomp's and libstdc++'s static symbols into versioned shared-library aliases);
 # only the target libraries are kept, and each must define the stock one's symbols.
+# GMP, MPFR and MPC are built in-tree from GCC's own checksummed list
+# (contrib/download_prerequisites): the x86-64 image's compiler is a prebuilt
+# release with no development headers for them. Only C and C++ are configured: the
+# target libraries kept are the same, and the front ends are not needed.
 #   tools/pic/runtime.sh OUT_DIR   (inside the dev image; tools/lx build dist runs it)
 set -euo pipefail
 out=${1:?usage: runtime.sh OUT_DIR}
@@ -22,12 +26,18 @@ mkdir -p "$work/src" "$work/build"
 curl -fsSL --retry 3 "https://gcc.gnu.org/pub/gcc/releases/gcc-$ver/gcc-$ver.tar.xz" -o "$work/gcc.tar.xz"
 echo "$sha  $work/gcc.tar.xz" | sha512sum -c - >/dev/null
 tar -xJf "$work/gcc.tar.xz" -C "$work/src" --strip-components=1
+(cd "$work/src" && ./contrib/download_prerequisites --no-isl > "$work/prerequisites.log" 2>&1) \
+  || { tail -20 "$work/prerequisites.log"; echo "runtime.sh: GCC prerequisites failed"; exit 1; }
 eval "set -- $cfg"; shift  # drop the configure script path
 args=()
 for a in "$@"; do
-  case $a in --prefix=*|--libdir=*|--enable-libsanitizer|--enable-bootstrap) ;; *) args+=("$a") ;; esac
+  case $a in
+    --prefix=*|--libdir=*|--enable-libsanitizer|--enable-bootstrap|--enable-languages=*) ;;
+    --with-gmp*|--with-mpfr*|--with-mpc*|--with-isl*) ;;
+    *) args+=("$a") ;;
+  esac
 done
-args+=(--prefix="$work/prefix" --disable-libsanitizer --disable-bootstrap
+args+=(--prefix="$work/prefix" --disable-libsanitizer --disable-bootstrap --enable-languages=c,c++
   "CFLAGS_FOR_TARGET=-g -O2 -fPIC" "CXXFLAGS_FOR_TARGET=-g -O2 -fPIC")
 jobs=$("$root/upstream/tools/build-jobs" 2500)
 cd "$work/build"

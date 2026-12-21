@@ -68,7 +68,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.setup.outputs.cache-dir }}/ccache
-          key: ccache-asan-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+          key: ${{ steps.setup.outputs.ccache-key }}-${{ github.sha }}
 
   release:
     needs: gate
@@ -92,7 +92,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.setup.outputs.cache-dir }}/ccache
-          key: ccache-release-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+          key: ${{ steps.setup.outputs.ccache-key }}-${{ github.sha }}
 
   install:
     needs: gate
@@ -114,7 +114,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.setup.outputs.cache-dir }}/ccache
-          key: ccache-package-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+          key: ${{ steps.setup.outputs.ccache-key }}-${{ github.sha }}
 
   vcpkg-port:
     # examples/vcpkg-consumer in vcpkg manifest mode: builds the luxir-lib port and every

@@ -62,7 +62,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.setup.outputs.cache-dir }}/ccache
-          key: ccache-dev-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+          key: ${{ steps.setup.outputs.ccache-key }}-${{ github.sha }}
       - name: Build log
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -99,7 +99,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.setup.outputs.cache-dir }}/ccache
-          key: ccache-parity-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+          key: ${{ steps.setup.outputs.ccache-key }}-${{ github.sha }}
 
   # libluxir_c.a: the C ABI prelinked with the engine, installed, then consumed by clang:
   # the whole C suite, a C++ host and a dlopen()ed library (tools/lx test capi-consumer).
@@ -180,7 +180,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.setup.outputs.cache-dir }}/ccache
-          key: ccache-dist-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+          key: ${{ steps.setup.outputs.ccache-key }}-${{ github.sha }}
       - name: Save ccache (macOS)
         if: always() && github.event_name == 'push' && runner.os == 'macOS'
         uses: actions/cache/save@v4
