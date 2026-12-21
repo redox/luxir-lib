@@ -26,7 +26,7 @@ keep > exclude + shim > header shadow > patch (patch budget: 0, `sync/upstream.e
 | `examples/` | `basic` (in-tree) and `vcpkg-consumer` (against the installed package) |
 | `vcpkg/ports/` | luxir-lib's vcpkg port plus byte-identical copies of upstream's overlay ports |
 | `tools/lx` | the task runner; `tools/drift`, `tools/sync` its Python helpers |
-| `docs/` | [architecture](docs/architecture.md), [testing](docs/testing.md), [upstream sync](docs/upstream-sync.md), [consumers](docs/consumers/) |
+| `docs/` | [architecture](docs/architecture.md), [testing](docs/testing.md), [upstream sync](docs/upstream-sync.md) |
 
 ## Commands
 

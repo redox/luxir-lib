@@ -240,6 +240,20 @@ esac
         self.t.write("docs/testing.md", "See [arch](architecture.md#layers) and [web](https://x.y).\n")
         self.assertProblem("docs/testing.md: broken link 'architecture.md#layers'")
 
+    def test_doc_link_to_untracked_file_fails(self):
+        # CI checks out only tracked files: a link that resolves locally to an untracked
+        # or ignored file is broken there.
+        self.t.write("tools/lx", self.FAKE_LX)
+        self.t.write("docs/testing.md", "See [c](consumers/x.md), [d](consumers/) and [a](architecture.md).\n")
+        self.t.write("docs/architecture.md", "# a\n")
+        self.t.write("docs/consumers/x.md", "# untracked\n")
+        git(self.t.root, "init", "-q")
+        git(self.t.root, "add", "tools/lx", "docs/testing.md", "docs/architecture.md")
+        probs = self.t.problems()
+        self.assertIn("docs/testing.md: broken link 'consumers/x.md'", probs)
+        self.assertIn("docs/testing.md: broken link 'consumers/'", probs)
+        self.assertFalse(any("architecture.md" in p for p in probs), probs)
+
     def test_coverage_names_existing_tests(self):
         self.t.write("tests/api/internal/ShimTest.cpp", "TEST(ShimTest, FollowerRefusesToStart) {}\n")
         self.t.write("tests/golden/cases/basic-match/request.json", "{}\n")

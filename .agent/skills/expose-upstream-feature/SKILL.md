@@ -1,6 +1,6 @@
 ---
 name: expose-upstream-feature
-description: Makes an upstream luxir capability usable through luxir-lib's public API, test first. Use when sync/coverage.md lists a capability as missing, when a consumer (docs/consumers/) needs something the facade lacks, or when asked to "add", "expose" or "support" an engine feature in luxir-lib.
+description: Makes an upstream luxir capability usable through luxir-lib's public API, test first. Use when sync/coverage.md lists a capability as missing, when a consumer needs something the facade lacks, or when asked to "add", "expose" or "support" an engine feature in luxir-lib.
 ---
 
 # Expose an upstream feature
@@ -46,8 +46,7 @@ features (query types, facets, vectors, geo, sorting, nested docs) already work:
 - A feature that needs a network transport (replication follower, HTTP-only endpoints) is
   out of scope: mark it so in `sync/coverage.md`.
 - A feature that needs an excluded file: see [upstream-coupling](../upstream-coupling/SKILL.md).
-- ABI: the public API is C++ today. Do not add a C ABI ad hoc; that is a design change
-  (see `docs/consumers/ducklake-search.md`).
+- ABI: the public API is C++ today. Do not add a C ABI ad hoc; that is a design change.
 
 ## Definition of done
 

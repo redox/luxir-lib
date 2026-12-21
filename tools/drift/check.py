@@ -304,9 +304,31 @@ def agent_docs(root):
     return [f for f in files if f.is_file()]
 
 
+def _link_resolver(root):
+    """A predicate on paths: in a git work tree, a path resolves when git tracks it (a
+    file, a directory holding tracked files, or a submodule and what is inside it),
+    since that is all a CI checkout has; elsewhere, when it exists."""
+    if not (root / ".git").exists():
+        return lambda path: path.exists()
+    code, out = _git(root, "ls-files")
+    tracked = set(out.splitlines()) if code == 0 else set()
+    known = tracked | {str(a) for f in tracked for a in Path(f).parents}
+
+    def resolves(path):
+        try:
+            rel = path.resolve().relative_to(root.resolve())
+        except ValueError:
+            return path.exists()
+        if str(rel) in known:
+            return True
+        return any(str(a) in tracked for a in rel.parents) and path.exists()
+    return resolves
+
+
 def check_docs(root):
     """Every `tools/lx <cmd> [<arg>]` in the agent docs names a real command (and, for
-    test/sync/build, a real suite, subcommand or preset); every relative link resolves."""
+    test/sync/build, a real suite, subcommand or preset); every relative link resolves
+    to a file git tracks."""
     lx = root / "tools/lx"
     if not lx.exists():
         return []
@@ -314,6 +336,7 @@ def check_docs(root):
     commands = _case_labels(text)
     args = {"test": _case_labels(text, "cmd_test"), "sync": _case_labels(text, "cmd_sync"),
             "build": _case_labels(text, "upstream_preset")}
+    resolves = _link_resolver(root)
     probs = []
     for doc in agent_docs(root):
         rel = doc.relative_to(root)
@@ -328,7 +351,7 @@ def check_docs(root):
             if re.match(r"^[a-z]+:", link) or link.startswith("#"):
                 continue
             target = re.sub(r"(#.*|:\d+)$", "", link)
-            if not (doc.parent / target).exists():
+            if not resolves(doc.parent / target):
                 probs.append(f"{rel}: broken link '{link}'")
     return probs
 
