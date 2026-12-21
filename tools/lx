@@ -262,6 +262,7 @@ cmd_dist() {
   stage="$(preset_dir "$preset")/stage"
   version=$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null \
     || (. "$ROOT/sync/upstream.env" && echo "$UPSTREAM_VERSION"))
+  version=${version#v}  # tag v0.2.0 names the same version as UPSTREAM_VERSION 0.2.0
   arch=$(uname -m)
   # dist builds in the Linux image, which has this machine's architecture.
   case "$preset-$arch" in

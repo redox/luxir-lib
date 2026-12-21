@@ -295,6 +295,12 @@ def _case_labels(text, func=None):
     return {label for m in re.finditer(pat, body, re.M) for label in m.group(1).split("|")}
 
 
+def _early_suites(text):
+    """Suites cmd_test dispatches before its case (`[[ $suite == name ]] && ...`)."""
+    m = re.search(r"^cmd_test\(\) \{\n(.*?)^\}", text, re.M | re.S)
+    return set(re.findall(r"\[\[ \$suite == ([a-z][a-z-]*) \]\]", m.group(1))) if m else set()
+
+
 def agent_docs(root):
     """Docs agents act on: root guides, skills, top-level docs/ and suite READMEs."""
     files = [root / n for n in ("AGENTS.md", "CLAUDE.md", "README.md")]
@@ -334,7 +340,7 @@ def check_docs(root):
         return []
     text = lx.read_text()
     commands = _case_labels(text)
-    args = {"test": _case_labels(text, "cmd_test"), "sync": _case_labels(text, "cmd_sync"),
+    args = {"test": _case_labels(text, "cmd_test") | _early_suites(text), "sync": _case_labels(text, "cmd_sync"),
             "build": _case_labels(text, "upstream_preset")}
     resolves = _link_resolver(root)
     probs = []
@@ -357,7 +363,8 @@ def check_docs(root):
 
 
 def check_coverage(root):
-    """Tests named in sync/coverage.md exist: `Suite.name` in tests/, `golden/<case>` dirs."""
+    """Tests named in sync/coverage.md exist: `Suite.name` in tests/, `capi/<test>` in
+    tests/capi (LX_TEST), `golden/<case>` dirs."""
     path = root / "sync/coverage.md"
     if not path.exists():
         return []
@@ -368,6 +375,11 @@ def check_coverage(root):
     for suite, name in re.findall(r"`([A-Z][A-Za-z0-9]*)\.([A-Za-z0-9_]+)`", text):
         if not re.search(rf"\bTEST(?:_F|_P)?\s*\(\s*{suite}\s*,\s*{name}\s*\)", sources):
             probs.append(f"sync/coverage.md: no test {suite}.{name} in tests/")
+    capi = root / "tests/capi"
+    c_sources = "".join(p.read_text(errors="replace") for p in capi.rglob("*.c")) if capi.exists() else ""
+    for name in re.findall(r"`capi/([a-z0-9_]+)`", text):
+        if not re.search(rf"\bLX_TEST\(\s*{name}\s*\)", c_sources):
+            probs.append(f"sync/coverage.md: no C test {name} in tests/capi/")
     for case in re.findall(r"`golden/([a-z0-9-]+)`", text):
         if not (root / "tests/golden/cases" / case).is_dir():
             probs.append(f"sync/coverage.md: no golden case {case} in tests/golden/cases/")

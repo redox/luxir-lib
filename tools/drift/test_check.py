@@ -235,6 +235,13 @@ esac
         self.t.write("AGENTS.md", "Run `tools/lx test fuzz`.\n")
         self.assertProblem("tools/lx test fuzz")
 
+    def test_suite_dispatched_before_the_case_is_a_choice(self):
+        lx = self.FAKE_LX.replace("cmd_test() {\n  case $suite in",
+                                  "cmd_test() {\n  [[ $suite == capi-consumer ]] && { host; return; }\n  case $suite in")
+        self.t.write("tools/lx", lx)
+        self.t.write("AGENTS.md", "Run `tools/lx test capi-consumer`.\n")
+        self.assertEqual(self.t.problems(), [])
+
     def test_broken_doc_link_fails(self):
         self.t.write("tools/lx", self.FAKE_LX)
         self.t.write("docs/testing.md", "See [arch](architecture.md#layers) and [web](https://x.y).\n")
@@ -264,6 +271,15 @@ esac
         self.t.write("sync/coverage.md", "| a | b | exposed | `EngineTest.Gone`, `golden/nope` |\n")
         self.assertProblem("sync/coverage.md: no test EngineTest.Gone")
         self.assertProblem("sync/coverage.md: no golden case nope")
+
+    def test_coverage_names_existing_c_tests(self):
+        self.t.write("tests/capi/test_x.c", "LX_TEST(test_open_info) {}\n")
+        self.t.write("sync/coverage.md", "| a | b | exposed | `capi/test_open_info` |\n")
+        self.assertEqual(self.t.problems(), [])
+
+    def test_coverage_naming_missing_c_test_fails(self):
+        self.t.write("sync/coverage.md", "| a | b | exposed | `capi/test_gone` |\n")
+        self.assertProblem("sync/coverage.md: no C test test_gone in tests/capi/")
 
     def test_workflow_without_bash_default_fails(self):
         self.t.write(".github/workflows/x.yml", "on: push\njobs:\n  a:\n    steps:\n      - run: a | tee b\n")

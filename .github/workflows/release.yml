@@ -1,0 +1,118 @@
+# Prebuilt C archives (docs/c-abi.md): on a v<version> tag, build libluxir_c.a on Linux
+# x64 and macOS arm64, run the C suite, the C++ host and the dlopen check against the
+# installed archive (tools/lx dist runs tools/lx test capi-consumer first), and publish
+# each platform's tarball and its SHA-256 as assets of the tag's GitHub release.
+# workflow_dispatch builds and uploads the tarballs as artifacts without publishing.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# bash -eo pipefail: a failing command in a pipeline fails the step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  archive:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            preset: dist
+          - os: macos-15
+            preset: macos-dist
+    env:
+      PRESET: ${{ matrix.preset }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      # luxir_version() and the tarball name carry sync/upstream.env's UPSTREAM_VERSION.
+      - name: The tag names the pinned version
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^UPSTREAM_VERSION=//p' sync/upstream.env)
+          [[ $TAG == "v$version" ]] || { echo "tag $TAG is not v$version (sync/upstream.env)"; exit 1; }
+      - id: setup
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/setup
+        with:
+          preset: dist
+      - id: pic-key
+        if: runner.os == 'Linux'
+        env:
+          IMAGE_KEY: ${{ steps.setup.outputs.image-key }}
+        run: |
+          echo "key=pic-${RUNNER_ARCH}-$(python3 tools/pic/key.py runtime . "$IMAGE_KEY")-$(python3 tools/pic/key.py deps . "$IMAGE_KEY")" >> "$GITHUB_OUTPUT"
+      - if: runner.os == 'Linux'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.setup.outputs.cache-dir }}/pic/runtime-*
+            ${{ steps.setup.outputs.cache-dir }}/pic/vcpkg-archives
+          key: ${{ steps.pic-key.outputs.key }}
+          restore-keys: pic-${{ runner.arch }}-
+      - id: setup-macos
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/setup-macos
+      - name: tools/lx dist ${{ matrix.preset }}
+        run: tools/lx dist "$PRESET"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: luxir-lib-c-${{ matrix.preset }}
+          path: |
+            build/${{ matrix.preset }}/luxir-lib-c-*.tar.gz
+            build/${{ matrix.preset }}/luxir-lib-c-*.tar.gz.sha256
+          if-no-files-found: error
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ matrix.preset }}-logs
+          path: |
+            build/${{ matrix.preset }}.log
+            build/pic-*.log
+            build/setup.log
+            build/capi-consumer/*.log
+          if-no-files-found: ignore
+
+  publish:
+    needs: archive
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: luxir-lib-c-*
+          path: assets
+          merge-multiple: true
+      - name: Verify the checksums
+        working-directory: assets
+        run: sha256sum -c ./*.sha256
+      - name: gh release create
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" assets/* --title "$TAG" --verify-tag \
+            --notes "Prebuilt libluxir_c.a for Linux x64 and macOS arm64: see docs/c-abi.md. An index file opens only with the engine version that built it: rebuild every index after upgrading."

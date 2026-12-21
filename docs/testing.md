@@ -11,6 +11,8 @@ Most luxir-lib work is driven by tests passing in CI, so each layer answers one 
 | asan | Is the API memory-safe? | `tools/lx test api --preset asan` | same as api |
 | examples | Does the example program work? | `tools/lx test examples` | `examples/basic` |
 | install | Can a consumer build against the installed package? | `tools/lx test install` | `examples/vcpkg-consumer` |
+| capi | Does the C ABI build, open, search and count as `luxir.h` says? | `tools/lx test capi` | `tests/capi/` |
+| capi-consumer | Does the prelinked `libluxir_c.a`, installed, work from clang in C, C++ and a dlopen()ed library? | `tools/lx test capi-consumer` | `tests/capi/consumer/` |
 
 ## api
 
@@ -39,6 +41,25 @@ upstream's `LuxirTest.cpp` minus the gRPC test server. About 5,300 tests run, in
 `tools/lx check` prints `parity: files included N/M, excluded K`; the excluded count
 should only go down over time.
 
+## capi
+
+Plain C11 against `luxir.h`, with the small harness in `tests/capi/harness.h`
+(`LX_TEST`, `LX_CHECK`); `tools/lx test capi -- <filter>` runs the tests whose name
+contains the filter. Fixtures build real index files from hand-made Arrow arrays into memory
+(`fixtures.c`). The suite checks threads too: no call may start one (`/proc` on Linux,
+Mach on macOS). It links `luxir_lib_c`, the C ABI before prelinking, so it runs under
+`--preset asan` like api. Wiring below the ABI (bundle format, Arrow conversion, query
+hints, kNN overlays) is tested in `tests/api/internal/`.
+
+## capi-consumer
+
+`--preset dist` (in the image) or `macos-dist` (on a Mac) builds `luxir_c_prelinked`,
+installs component `luxir_c`, then configures `tests/capi/consumer` with clang through
+`find_package(luxir_c)`: the whole C suite again, `capi_host_cpp` (a C++ host keeps its
+own exceptions, locale and inline functions) and `capi_dlopen` (the archive inside a
+shared library). `check_archive` then asserts the archive's only globals are the
+header's functions. The Linux run uses a clang image (`tools/capi-image`).
+
 ## asan
 
 `--preset asan` builds with AddressSanitizer and LeakSanitizer. Suppressions live in
@@ -51,5 +72,7 @@ and `examples` on the dev preset, and `parity` in two shards. `full.yml` runs ni
 and on pull requests labeled `full-ci`: the asan build with api, golden and parity
 (four shards), the release build, `install`, and the vcpkg port built in manifest mode
 by `examples/vcpkg-consumer`. `upstream-watch.yml` opens an `upstream drift` issue when
-the pin falls behind. Every job goes through `tools/lx`, so a CI failure reproduces
+the pin falls behind. The `c-archive` job runs `capi-consumer` on Linux x64 and macOS
+arm64; `release.yml` runs `tools/lx dist` on both for a `v*` tag and publishes the
+tarballs. Every job goes through `tools/lx`, so a CI failure reproduces
 locally with the same command; ccache is restored per preset and image key.

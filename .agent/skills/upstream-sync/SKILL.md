@@ -40,7 +40,9 @@ modified, and the new upstream capabilities recorded in `sync/coverage.md`.
    file's header changed: update `shims/` to the new declarations) or new coupling
    (step 2). Never edit `upstream/`.
 6. **Test everything.** `tools/lx test all` (api, golden, examples, parity, install), and
-   `tools/lx test api --preset asan`. Triage:
+   `tools/lx test api --preset asan`, `tools/lx test capi --preset asan` and
+   `tools/lx test capi-consumer` (the C ABI drives upstream's writer and readers
+   directly, so internal API changes surface there first). Triage:
    - api/golden failures: upstream changed behavior or a JSON format. If the new behavior
      is intended upstream (check the commit), update the expectation; golden cases with
      `LUXIR_LIB_GOLDEN_UPDATE=1 tools/lx test golden`, then review every changed
@@ -56,12 +58,16 @@ modified, and the new upstream capabilities recorded in `sync/coverage.md`.
    cheap). Missing ones become work for [expose-upstream-feature](../expose-upstream-feature/SKILL.md).
 9. **Commit** in one commit: `sync: upstream <old7>..<new7> (v<version>)`, the body
    summarizing the report and each fix. Include `upstream`, `sync/`, `vcpkg*`, and any
-   shim, test or doc changes.
+   shim, test or doc changes. A pin move changes `luxir_version()`, and an index file
+   opens only with the engine version that built it: the commit body and the next
+   release's notes say that every C ABI index must be rebuilt
+   ([docs/c-abi.md](../../../docs/c-abi.md)).
 
 ## Definition of done
 
 - `git -C upstream status` clean and at the new pin; `tools/lx check` prints `drift: OK`;
-- `tools/lx test all` and `tools/lx test api --preset asan` pass;
+- `tools/lx test all`, `tools/lx test api --preset asan`, `tools/lx test capi --preset asan`
+  and `tools/lx test capi-consumer` pass;
 - no new patch (`PATCH_BUDGET=0`), every new exclusion has a reason that names the transport
   or excluded file it needs;
 - `sync/coverage.md` updated for new features.
