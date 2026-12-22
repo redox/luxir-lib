@@ -60,8 +60,11 @@ struct luxir_builder {
     if (!failed.empty()) throw Error{LUXIR_E_INVALID_ARGUMENT, "builder failed earlier: " + failed};
   }
   void fail(std::string why) {
-    const std::lock_guard lock(mutex);
-    if (failed.empty()) failed = std::move(why);
+    {
+      const std::lock_guard lock(mutex);
+      if (failed.empty()) failed = std::move(why);
+    }
+    writer->cancelFinish();  // finish will not run: release joined threads
   }
 };
 
@@ -132,7 +135,10 @@ extern "C" int luxir_builder_finish(luxir_builder* builder, const luxir_writer* 
       builder->finished = true;
     }
     if (info != nullptr) *info = {builder->numDocs, 0, builder->schemaJson.c_str()};
-    if (!builder->hasData) return LUXIR_NO_DATA;
+    if (!builder->hasData) {
+      builder->writer->cancelFinish();
+      return LUXIR_NO_DATA;
+    }
     builder->writer->finish();
     uint64_t bytes = 0;
     writeBundle(builder->writer->dir(), *builder->writer->snapshot(), builder->rowKey, [&](const void* data, size_t len) {
@@ -141,6 +147,14 @@ extern "C" int luxir_builder_finish(luxir_builder* builder, const luxir_writer* 
       bytes += len;
     });
     if (info != nullptr) info->bytes = bytes;
+    return LUXIR_OK;
+  });
+}
+
+extern "C" int luxir_builder_join(luxir_builder* builder) {
+  return guard([&] {
+    requireArg(builder, "builder");
+    builder->writer->assist();
     return LUXIR_OK;
   });
 }

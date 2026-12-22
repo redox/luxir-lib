@@ -110,6 +110,12 @@ luxir_builder* luxir_builder_new(const struct ArrowSchema* schema, const luxir_b
  * after every add has returned. */
 int luxir_builder_add(luxir_builder* builder, struct ArrowArray* batch);
 int luxir_builder_finish(luxir_builder* builder, const luxir_writer* out, luxir_build_info* info);
+/* Lends the calling thread to the builder's finish, which runs on another thread: up to
+ * options->threads - 1 threads that have added may join, and help flush and merge what
+ * the adds left. Returns 0 once that finish has committed, or at once when none will run
+ * any more (finished, or an add failed); finish reports the build's result. Join only
+ * once every add has returned and finish is called or about to be. */
+int luxir_builder_join(luxir_builder* builder);
 void luxir_builder_free(luxir_builder* builder);
 
 /* ---- opening an index ---- */

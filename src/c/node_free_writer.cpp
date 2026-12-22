@@ -88,6 +88,7 @@ NodeFreeWriter::NodeFreeWriter(std::string_view schemaJson, uint32_t memoryBudge
 }
 
 NodeFreeWriter::~NodeFreeWriter() {
+  cancelFinish();
   arena.execute([&] { writer.reset(); });
   snapshots.reset();
   directory.reset();
@@ -126,7 +127,48 @@ void NodeFreeWriter::finish() {
   // segment needs workspace that grows with the index (upstream refuses a merge whose
   // serial workspace exceeds the cap), so it runs uncapped.
   ramBudget->setTotalBytes(0);
-  run(*request);
+  struct End {
+    NodeFreeWriter* w;
+    ~End() { w->cancelFinish(); }  // assisting threads return whether finish succeeded or threw
+  } end{this};
+  // Open the finish to assisting threads from inside the arena: this thread holds a slot
+  // before they take theirs, so options->threads - 1 of them can help.
+  arena.execute([&] {
+    openFinish();
+    run(*request);
+  });
+}
+
+void NodeFreeWriter::openFinish() {
+  {
+    const std::lock_guard lock(finishMutex);
+    finishOpen = true;
+  }
+  finishStarted.notify_all();
+}
+
+void NodeFreeWriter::cancelFinish() {
+  {
+    const std::lock_guard lock(finishMutex);
+    finishOpen = true;
+    if (!finishEnded) {
+      finishEnded = true;
+      finishDone.release();
+    }
+  }
+  finishStarted.notify_all();
+}
+
+void NodeFreeWriter::assist() {
+  {
+    std::unique_lock lock(finishMutex);
+    finishStarted.wait(lock, [&] { return finishOpen; });
+    if (finishEnded) return;
+  }
+  arena.execute([&] {
+    oneapi::tbb::task_group_context context;
+    oneapi::tbb::detail::d1::wait(finishDone, context);
+  });
 }
 
 std::shared_ptr<const luxir::CommitSnapshot> NodeFreeWriter::snapshot() {

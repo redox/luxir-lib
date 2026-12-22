@@ -117,7 +117,10 @@ reads no postings. The `luxir_hits` arrays belong to the caller until
 - A builder takes up to `luxir_build_options.threads` (default 1) concurrent
   `luxir_builder_add` calls, each indexing its batch on its own thread: that is how
   one large file builds on several cores. `luxir_builder_finish` runs once every add
-  has returned, and merges on the calling thread alone.
+  has returned. Each adding thread leaves a buffer for finish to flush before it merges
+  everything into one segment; up to `threads - 1` threads that have added may call
+  `luxir_builder_join` to help with that work, and return once finish has committed.
+  Without them finish flushes those buffers one after the other on its own thread.
 - The last error is per thread: `luxir_last_error_code()` and
   `luxir_last_error_message()` describe the calling thread's last failed call.
 - On macOS, Accelerate (vector math) runs its own threads; `VECLIB_MAXIMUM_THREADS=1`

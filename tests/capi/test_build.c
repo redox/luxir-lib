@@ -249,6 +249,101 @@ LX_TEST(test_build_concurrent_adds) {
   lx_mem_writer_free(&w);
 }
 
+/* Helpers that add their share, wait for every add to return, then lend themselves to
+   the finish the main thread runs. */
+struct join_job {
+  luxir_builder* builder;
+  uint64_t start;
+  int add_rc, join_rc;
+  pthread_mutex_t* mutex;
+  pthread_cond_t* cond;
+  int* adding;
+};
+
+static void* add_then_join(void* arg) {
+  struct join_job* job = arg;
+  job->add_rc = LUXIR_OK;
+  for (int i = 0; i < 5 && job->add_rc == LUXIR_OK; i++)
+    job->add_rc = add_rows(job->builder, job->start + (uint64_t)i * 10000, 10000, 0);
+  pthread_mutex_lock(job->mutex);
+  (*job->adding)--;
+  pthread_cond_broadcast(job->cond);
+  pthread_mutex_unlock(job->mutex);
+  job->join_rc = luxir_builder_join(job->builder);
+  return NULL;
+}
+
+/* Threads that have added may join the finish: it builds the same index. */
+LX_TEST(test_build_join_finish) {
+  luxir_build_options options = {.row_key_column = "rid", .threads = 4};
+  luxir_builder* b = new_builder(&options);
+  LX_REQUIRE(b != NULL);
+  pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+  pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+  int adding = 3;
+  struct join_job jobs[3];
+  pthread_t threads[3];
+  for (int t = 0; t < 3; t++) {
+    jobs[t] = (struct join_job){b, (uint64_t)(t + 1) * 100000, -1, -1, &mutex, &cond, &adding};
+    pthread_create(&threads[t], NULL, add_then_join, &jobs[t]);
+  }
+  for (int i = 0; i < 5; i++) LX_CHECK_STATUS(add_rows(b, (uint64_t)i * 10000, 10000, 0), LUXIR_OK);
+  pthread_mutex_lock(&mutex);
+  while (adding > 0) pthread_cond_wait(&cond, &mutex);
+  pthread_mutex_unlock(&mutex);
+  lx_mem_writer w;
+  lx_mem_writer_init(&w);
+  luxir_build_info info = {0};
+  LX_CHECK_STATUS(luxir_builder_finish(b, &w.writer, &info), LUXIR_OK);
+  for (int t = 0; t < 3; t++) pthread_join(threads[t], NULL);
+  for (int t = 0; t < 3; t++) {
+    LX_CHECK_STATUS(jobs[t].add_rc, LUXIR_OK);
+    LX_CHECK_STATUS(jobs[t].join_rc, LUXIR_OK);
+  }
+  LX_CHECK_EQ_INT(info.num_docs, 200000);
+  uint64_t first = 0;
+  LX_CHECK_EQ_INT(count_in(&w, info.schema_json, "{\"all\":true}", NULL), 200000);
+  LX_CHECK_EQ_INT(count_in(&w, info.schema_json, "{\"match\":{\"title\":\"340123\"}}", &first), 1);
+  LX_CHECK_EQ_INT(first, 340123);
+  luxir_builder_free(b);
+  lx_mem_writer_free(&w);
+}
+
+/* A join returns at once when no finish will run on the builder any more. */
+LX_TEST(test_build_join_after_the_end) {
+  LX_CHECK(luxir_builder_join(NULL) < 0);
+  LX_CHECK_EQ_INT(luxir_last_error_code(), LUXIR_E_INVALID_ARGUMENT);
+  luxir_build_options options = {.row_key_column = "rid", .threads = 2};
+  lx_mem_writer w;
+  lx_mem_writer_init(&w);
+  luxir_build_info info = {0};
+
+  luxir_builder* done = new_builder(&options); /* finished */
+  LX_REQUIRE(done != NULL);
+  LX_CHECK_STATUS(add_rows(done, 0, 100, 0), LUXIR_OK);
+  LX_CHECK_STATUS(luxir_builder_finish(done, &w.writer, &info), LUXIR_OK);
+  LX_CHECK_STATUS(luxir_builder_join(done), LUXIR_OK);
+  luxir_builder_free(done);
+
+  luxir_builder* failed = new_builder(&options); /* an add failed: finish never runs */
+  LX_REQUIRE(failed != NULL);
+  uint64_t rid = UINT64_MAX; /* rejected row key */
+  const char* title = "title";
+  int64_t n = 0;
+  lx_columns cols = {0};
+  lx_columns_add(&cols, lx_col_u64("rid", &rid, 1));
+  lx_columns_add(&cols, lx_col_utf8("title", &title, 1));
+  lx_columns_add(&cols, lx_col_i64("n", &n, 1));
+  struct ArrowSchema schema;
+  struct ArrowArray batch;
+  lx_batch_export(&cols, &schema, &batch);
+  schema.release(&schema);
+  LX_CHECK_STATUS(luxir_builder_add(failed, &batch), LUXIR_E_INVALID_ARGUMENT);
+  LX_CHECK_STATUS(luxir_builder_join(failed), LUXIR_OK);
+  luxir_builder_free(failed);
+  lx_mem_writer_free(&w);
+}
+
 LX_TEST(test_build_small_budget_still_one_file) {
   luxir_build_options options = {.row_key_column = "rid", .memory_budget_mb = 1};
   luxir_builder* b = new_builder(&options);

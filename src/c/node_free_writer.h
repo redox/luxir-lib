@@ -4,6 +4,10 @@
 #pragma once
 
 #include <oneapi/tbb/task_arena.h>
+#include <oneapi/tbb/task_group.h>
+
+#include <condition_variable>
+#include <mutex>
 
 #include <filesystem>
 #include <memory>
@@ -30,8 +34,17 @@ class NodeFreeWriter {
   std::unique_ptr<luxir::CommitSnapshotRegistry> snapshots;
   std::unique_ptr<luxir::IndexRamBudget> ramBudget;
   std::unique_ptr<luxir::IndexWriter> writer;
+  // The finish that assisting threads wait on. Waiting on a wait_context inside the arena
+  // runs the arena's tasks meanwhile; it is the primitive tbb::collaborative_call_once's
+  // helpers use, which itself runs its functor in an arena of its own.
+  std::mutex finishMutex;
+  std::condition_variable finishStarted;
+  bool finishOpen = false;   // a finish holds an arena slot, or none will run any more
+  bool finishEnded = false;  // finishDone released
+  oneapi::tbb::detail::d1::wait_context finishDone{1};
 
   void run(const luxir::api::UpdateRequest& request);
+  void openFinish();
 
 public:
   // schemaJson: upstream's schema format ({"fields":{...}}). tempDir empty: RAM.
@@ -44,8 +57,13 @@ public:
 
   // Throws Error{LUXIR_E_INVALID_ARGUMENT, first document error} when a document fails.
   void submit(const luxir::api::UpdateRequest& request);
-  // Commits one segment with every auxiliary index (vector overlays) built.
+  // Commits one segment with every auxiliary index (vector overlays) built; once.
   void finish();
+  // Runs the arena's tasks until finish has committed (flushes and merges are tasks), or
+  // returns at once once cancelFinish was called. Waits for finish to take its slot first.
+  void assist();
+  // No finish will run (no data, or an add failed): releases assisting threads.
+  void cancelFinish();
   luxir::Directory& dir() { return *directory; }
   std::shared_ptr<const luxir::CommitSnapshot> snapshot();
 };
