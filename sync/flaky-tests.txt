@@ -3,3 +3,4 @@
 # `tools/lx check` fails when an entry no longer names an upstream test. Never list a test
 # here to hide a deterministic failure; re-run it alone first (lx test parity -- --gtest_filter=...).
 BackgroundGateBuildTest.narrowedBuildKeepsSearchLatency  # asserts wide-build search latency > 2x narrow on 2 pinned CPUs; passed 2 of 3 isolated runs in the Docker VM (Ruling, Task 5)
+ParallelOpenTest.startupOpensCollectionsSeveralAtATime  # asserts four-at-a-time opens take < half the one-at-a-time wall time; missed by 7 ms on a CI runner (674 ms x2 vs 1341 ms) with its overlap checks passing; an earlier CI run had 394 vs 1318 ms, and 5 of 5 isolated runs passed
