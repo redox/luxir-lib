@@ -78,4 +78,6 @@ by `examples/vcpkg-consumer`. `upstream-watch.yml` opens an `upstream drift` iss
 the pin falls behind. The `c-archive` job runs `capi-consumer` on Linux x64 and macOS
 arm64; `release.yml` runs `tools/lx dist` on both for a `v*` tag and publishes the
 tarballs. Every job goes through `tools/lx`, so a CI failure reproduces
-locally with the same command; ccache is restored per preset and image key.
+locally with the same command; ccache is restored per preset, image key and, on
+Linux, runner CPU type. `ci` saves it from every run, pull requests included, so a pull
+request's first run builds cold and later pushes reuse it.

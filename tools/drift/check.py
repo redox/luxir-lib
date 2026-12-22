@@ -388,11 +388,17 @@ def check_coverage(root):
 
 def check_workflows(root):
     """Workflows default to `shell: bash`, which GitHub runs with -eo pipefail: without it
-    `tools/lx check | tee log` passes whatever lx check returns."""
+    `tools/lx check | tee log` passes whatever lx check returns. ci.yml saves its caches on
+    every event: a pull request cannot save to main's, so without its own each push is cold."""
     probs = []
     for wf in sorted((root / ".github/workflows").glob("*.yml")):
         if not re.search(r"^defaults:\n  run:\n    shell: bash\s*$", wf.read_text(), re.M):
             probs.append(f"{wf.relative_to(root)}: no `defaults: run: shell: bash` (pipelines would ignore failures)")
+    ci = root / ".github/workflows/ci.yml"
+    for step in re.split(r"^ +- ", ci.read_text(), flags=re.M) if ci.exists() else []:
+        if "uses: actions/cache/save@" in step and re.search(r"^ *if:.*github\.event_name", step, re.M):
+            probs.append(f"{ci.relative_to(root)}: cache save conditioned on github.event_name "
+                         "(pull requests would build cold on every push)")
     return probs
 
 
