@@ -95,32 +95,30 @@ def _inputs(argv, platform, find_lib):
 def plan_prelink(argv, platform, exports, gcc_runtime, archive, find_lib=None, runtime_dir=""):
     """The commands that turn `argv` (a link command) into `archive`.
 
-    With runtime_dir, an input archive named like one there (libgomp.a that CMake's
-    OpenMP target names by its full path) is replaced by that PIC rebuild.
+    Every archive named like one in runtime_dir (the GCC runtime, and the libgomp.a
+    CMake's OpenMP target names by its full path) is replaced by that PIC rebuild.
     """
     if platform not in ("linux", "macos"):
         raise ValueError(f"unknown platform {platform}")
     inputs, anchors = _inputs(argv, platform, find_lib)
-    if runtime_dir:
-        inputs = [str(Path(runtime_dir) / Path(i).name) if i.endswith(".a") and (Path(runtime_dir) / Path(i).name).exists()
-                  else i for i in inputs]
+    inputs += [gcc_runtime[name] for name in (RUNTIME_LINUX if platform == "linux" else RUNTIME_MACOS)]
+    rebuilt = {p.name: str(p) for p in Path(runtime_dir).glob("*.a")} if runtime_dir else {}
+    inputs = [rebuilt.get(Path(i).name, i) for i in inputs]
     obj = str(Path(archive).with_suffix(".o"))
     prefix = "_" if platform == "macos" else ""
     undefined = []
     for sym in anchors + list(exports):
         undefined += ["-u", prefix + sym]
     if platform == "linux":
-        runtime = [gcc_runtime[name] for name in RUNTIME_LINUX]
         return [
-            ["ld", "-r", "-d", "--force-group-allocation", "-o", obj, *undefined, *inputs, *runtime],
+            ["ld", "-r", "-d", "--force-group-allocation", "-o", obj, *undefined, *inputs],
             ["python3", os.path.abspath(__file__), "--ununique", obj],
             ["objcopy", *[f"--keep-global-symbol={e}" for e in exports], obj],
             ["ar", "rcs", archive, obj],
         ]
-    runtime = [gcc_runtime[name] for name in RUNTIME_MACOS]
     syms = archive + ".syms"
     return [
-        ["ld", "-r", "-arch", "arm64", "-o", obj, *undefined, *inputs, *runtime, "-exported_symbols_list", syms],
+        ["ld", "-r", "-arch", "arm64", "-o", obj, *undefined, *inputs, "-exported_symbols_list", syms],
         ["ar", "rcs", archive, obj],
     ]
 
@@ -164,27 +162,6 @@ def gcc_runtime_paths(compiler, platform):
     return paths
 
 
-def with_runtime_dir(paths, runtime_dir):
-    """GCC runtime archives, taking those present in runtime_dir (a PIC rebuild) first."""
-    if not runtime_dir:
-        return paths
-    out = dict(paths)
-    for name in out:
-        candidate = Path(runtime_dir) / name
-        if candidate.exists():
-            out[name] = str(candidate)
-    return out
-
-
-def runtime_dir_finder(runtime_dir, fallback):
-    """-lNAME lookup: runtime_dir/libNAME.a first, then `fallback`."""
-    def find(name):
-        if runtime_dir and (Path(runtime_dir) / f"lib{name}.a").exists():
-            return str(Path(runtime_dir) / f"lib{name}.a")
-        return fallback(name)
-    return find
-
-
 def compiler_lib_finder(compiler):
     def find(name):
         out = subprocess.run([compiler, f"-print-file-name=lib{name}.a"], capture_output=True, text=True).stdout.strip()
@@ -214,10 +191,8 @@ def main(argv):
         Path(args.archive + ".syms").write_text("".join(f"_{e}\n" for e in exports))
     if os.path.exists(args.archive):
         os.remove(args.archive)  # ar appends
-    runtime = with_runtime_dir(gcc_runtime_paths(link[0], args.platform), args.runtime_dir)
-    plan = plan_prelink(link, args.platform, exports, runtime, args.archive,
-                        find_lib=runtime_dir_finder(args.runtime_dir, compiler_lib_finder(link[0])),
-                        runtime_dir=args.runtime_dir)
+    plan = plan_prelink(link, args.platform, exports, gcc_runtime_paths(link[0], args.platform), args.archive,
+                        find_lib=compiler_lib_finder(link[0]), runtime_dir=args.runtime_dir)
     for cmd in plan:
         subprocess.run(cmd, check=True)
     out = link[link.index("-o") + 1] if "-o" in link else None

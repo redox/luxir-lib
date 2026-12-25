@@ -22,7 +22,7 @@ tools/lx test capi -- test_search   # only the tests whose name contains test_se
 tools/lx test capi --preset asan    # same suite under AddressSanitizer
 tools/lx test capi-consumer         # prelinked libluxir_c.a, installed, linked by clang
 tools/lx dist                       # capi-consumer, then the release tarball + SHA-256
-tools/lx test all                   # all of the above
+tools/lx test all                   # every suite above but capi-consumer
 tools/lx shell                      # a shell in the dev image (build/<preset>/bin/...)
 ```
 

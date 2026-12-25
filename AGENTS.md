@@ -49,7 +49,7 @@ On a Mac, the `macos-dist` preset builds natively (Homebrew GCC 16, vcpkg at
 | `tools/lx test capi-consumer` | prelinks `libluxir_c.a`, installs it, links the C suite, a C++ host and a dlopen()ed library with clang |
 | `tools/lx dist [dist\|macos-dist]` | capi-consumer, then the release tarball and its SHA-256 |
 | `tools/lx setup` | on a Mac: the Homebrew and vcpkg dependencies for `macos-dist` |
-| `tools/lx test all` | every suite |
+| `tools/lx test all` | every suite but capi-consumer |
 | `tools/lx sync status` / `tools/lx sync report` / `tools/lx sync bump REF` | upstream drift |
 | `tools/lx shell [cmd]` | a shell or command inside the dev image |
 
@@ -120,8 +120,8 @@ Upstream's, so code reads the same on both sides of the boundary:
 ## Pitfalls
 
 - `found` is opt-in in upstream: a search needs `"count_limit":-1` (exact) or `-2`.
-- `tools/lx test api -- ...` passes arguments to the gtest binary; `examples` and `install`
-  run through ctest.
+- `tools/lx test api -- ...` passes arguments to the gtest binary; `examples` runs through
+  ctest.
 - An LSan suppression (`tests/sanitizers/lsan.supp`) covers libgomp's per-thread state on
   exited TBB workers. Add an entry only for a third-party frame, with the reason.
 - Parity failures are never fixed by editing upstream tests. A timing-flaky upstream test

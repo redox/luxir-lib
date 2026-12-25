@@ -28,6 +28,11 @@ class LxTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("tools/lx test parity --preset dev --shard 1/2 -- --gtest_filter=A.b", r.stdout)
 
+    def test_shard_is_for_parity_only(self):
+        r = lx("test", "api", "--shard", "1/2")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--shard is for parity", r.stderr)
+
     def test_build_without_args_reaches_the_image(self):
         r = lx("build")
         self.assertEqual(r.returncode, 0, r.stderr)

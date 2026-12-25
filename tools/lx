@@ -9,7 +9,7 @@ cd "$ROOT"
 . "$ROOT/sync/upstream.env"
 
 GTEST_BRIEF=(--gtest_brief=1 --gtest_print_time=0)
-# Same suppressions ctest applies (tests/CMakeLists.txt); a no-op outside sanitizer builds.
+# A no-op outside sanitizer builds.
 export LSAN_OPTIONS=${LSAN_OPTIONS:-suppressions=$ROOT/tests/sanitizers/lsan.supp}
 CONTAINER_ROOT=/workspace/luxir-lib
 
@@ -23,10 +23,10 @@ Usage: tools/lx <command> [args]
                             package (no tests, no jemalloc: what the vcpkg port builds),
                             dist (release, no tests, no jemalloc: what the C archive ships from),
                             macos-dist (dist on this Mac, natively: the macOS C archive)
-  test <suite> [--preset P] [--shard I/N] [-- gtest args]
-                            suites: api, capi, golden, examples, parity, install, all,
-                            capi-consumer (libluxir_c.a, installed, consumed by clang:
-                            the C suite, a C++ host and dlopen; --preset macos-dist natively)
+  test <suite> [--preset P] [-- gtest args]
+                            suites: api, capi, golden, examples, parity (--shard I/N), install,
+                            all (those six), capi-consumer (libluxir_c.a, installed, consumed by
+                            clang: the C suite, a C++ host and dlopen; --preset macos-dist natively)
   dist [dist|macos-dist]    capi-consumer, then build/<preset>/luxir-lib-c-<version>-<platform>.tar.gz
                             and its .sha256 (default: this host's preset)
   setup                     macOS: check the native toolchain and install the macos-dist dependencies
@@ -157,23 +157,19 @@ ensure_pic() {
 # dist: what the C archive ships from; -g1 (upstream's base-release level) instead of
 # container-release's -g, which needs more than 12 GB for some translation units.
 preset_args() {
-  case $1 in
-    package) printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF ;;
-    macos-dist) printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF \
-      "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized" \
-      "-DCMAKE_TOOLCHAIN_FILE=$(vcpkg_root)/scripts/buildsystems/vcpkg.cmake" \
-      "-DVCPKG_INSTALLED_DIR=$(vcpkg_root)/installed-native-release" ;;
-    dist)
-      printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF \
-        "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized"
-      # Linux: PIE executables and shared libraries link the archive, so every input is PIC.
-      if [[ $(host_os) == Linux ]]; then
-        printf '%s\n' -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-          "-DVCPKG_INSTALLED_DIR=$(pic_dir deps)/installed" \
-          "-DVCPKG_TARGET_TRIPLET=$(container_triplet)-pic" "-DVCPKG_HOST_TRIPLET=$(container_triplet)-pic" \
-          "-DLUXIR_LIB_PIC_RUNTIME=$(pic_dir runtime)"
-      fi ;;
-  esac
+  case $1 in package|dist|macos-dist) printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF ;; esac
+  case $1 in dist|macos-dist)
+    printf '%s\n' "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized" ;; esac
+  if [[ $1 == macos-dist ]]; then
+    printf '%s\n' "-DCMAKE_TOOLCHAIN_FILE=$(vcpkg_root)/scripts/buildsystems/vcpkg.cmake" \
+      "-DVCPKG_INSTALLED_DIR=$(vcpkg_root)/installed-native-release"
+  elif [[ $1 == dist && $(host_os) == Linux ]]; then
+    # PIE executables and shared libraries link the archive, so every input is PIC.
+    printf '%s\n' -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+      "-DVCPKG_INSTALLED_DIR=$(pic_dir deps)/installed" \
+      "-DVCPKG_TARGET_TRIPLET=$(container_triplet)-pic" "-DVCPKG_HOST_TRIPLET=$(container_triplet)-pic" \
+      "-DLUXIR_LIB_PIC_RUNTIME=$(pic_dir runtime)"
+  fi
 }
 
 # Configure upstream's top-level CMake with the luxir-lib hook (cmake/LuxirLibHook.cmake).
@@ -211,8 +207,6 @@ capi_image_ref() {
     "$ROOT/tools/capi-image/Dockerfile")"
 }
 
-in_capi_image() { [[ ${LUXIR_LIB_IN_CAPI_IMAGE:-} == 1 ]]; }
-
 # Run a command inside the capi image (built on first use), repo mounted like run_in_image.
 run_in_capi_image() {
   local engine=${CONTAINER_ENGINE:-docker} ref; ref=$(capi_image_ref)
@@ -221,50 +215,44 @@ run_in_capi_image() {
   fi
   "$engine" run --rm --init -i --user "$(id -u):$(id -g)" \
     --mount "type=bind,source=$ROOT,target=$CONTAINER_ROOT" --workdir "$CONTAINER_ROOT" \
-    --env HOME="$CONTAINER_ROOT/build/home" --env LUXIR_LIB_IN_CAPI_IMAGE=1 "$ref" "$@"
+    --env HOME="$CONTAINER_ROOT/build/home" "$ref" "$@"
 }
 
 # Configure, build and run (ctest) the C consumer project against an installed luxir_c
 # stage with clang, then check the archive's global symbols against the header.
 consumer_test() {
-  local name=$1 src=$2 stage=$3 header=$4 out log
-  out="$ROOT/build/capi-consumer/$name"; log="$ROOT/build/capi-consumer/$name.log"
+  local stage=$1 out="$ROOT/build/capi-consumer/capi" log="$ROOT/build/capi-consumer/capi.log"
   rm -rf "$out"; mkdir -p "$out"
   [[ -f $stage/lib/libluxir_c.a ]] || { echo "lx: $stage/lib/libluxir_c.a missing (install component luxir_c first)"; exit 1; }
-  cmake -S "$src" -B "$out" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang \
+  cmake -S "$ROOT/tests/capi/consumer" -B "$out" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang \
     -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_PREFIX_PATH="$stage" > "$log" 2>&1 \
-    || { tail -40 "$log"; echo "lx: $name consumer configure failed"; exit 1; }
+    || { tail -40 "$log"; echo "lx: capi consumer configure failed"; exit 1; }
   # One link at a time: each pulls in the whole engine (hundreds of MB of objects).
   cmake --build "$out" -j 1 >> "$log" 2>&1 \
-    || { grep -n -m 40 -E "error|undefined" "$log"; echo "lx: $name consumer link failed (full log: ${log#"$ROOT"/})"; exit 1; }
+    || { grep -n -m 40 -E "error|undefined" "$log"; echo "lx: capi consumer link failed (full log: ${log#"$ROOT"/})"; exit 1; }
   ctest --test-dir "$out" --output-on-failure -V >> "$log" 2>&1 \
-    || { grep -E "Test +#|capi|FAILED|Failed|\*\*\*" "$log" | tail -40; echo "lx: $name consumer tests failed (full log: ${log#"$ROOT"/})"; exit 1; }
+    || { grep -E "Test +#|capi|FAILED|Failed|\*\*\*" "$log" | tail -40; echo "lx: capi consumer tests failed (full log: ${log#"$ROOT"/})"; exit 1; }
   grep -E "^[0-9]+: (capi|capi_host_cpp|capi_dlopen)[: ]|tests passed" "$log" | sed 's/^[0-9]*: //'
-  python3 "$ROOT/tools/prelink/check_archive.py" --header "$header" "$stage/lib/libluxir_c.a"
+  python3 "$ROOT/tools/prelink/check_archive.py" --header "$ROOT/include/luxir_lib/luxir.h" "$stage/lib/libluxir_c.a"
 }
 
 # The installed C archive, consumed by a clang C project (tools/lx test capi-consumer).
 test_capi_consumer() {
   local preset=$1
   [[ $preset == dist || $preset == macos-dist ]] || preset=dist
+  if ! native_preset "$preset" && in_image; then
+    echo "lx: test capi-consumer links with clang in the capi image: run it from the host"; exit 1
+  fi
   "$ROOT/tools/lx" build "$preset" -- --target luxir_c_prelinked
   local dir stage; dir=$(preset_dir "$preset"); stage="$dir/stage"
-  if native_preset "$preset" || in_image; then
+  if native_preset "$preset"; then
     rm -rf "$stage"; cmake --install "$dir" --component luxir_c --prefix "$stage" > /dev/null
+    consumer_test "$stage"  # the Mac's own clang and Accelerate
   else
     # A subshell: run_in_image ends in exec.
     ( run_in_image bash -c "rm -rf '${stage#"$ROOT"/}' && cmake --install '${dir#"$ROOT"/}' --component luxir_c --prefix '${stage#"$ROOT"/}' > /dev/null" ) \
       || { echo "lx: installing component luxir_c failed"; exit 1; }
-  fi
-  local args=(capi "$ROOT/tests/capi/consumer" "$stage" "$ROOT/include/luxir_lib/luxir.h")
-  if [[ $preset == macos-dist ]]; then
-    consumer_test "${args[@]}"  # the Mac's own clang and Accelerate
-  elif in_capi_image; then
-    consumer_test "${args[@]}"
-  elif in_image; then
-    echo "lx: test capi-consumer links with clang in the capi image: run it from the host"; exit 1
-  else
-    run_in_capi_image tools/lx _consumer "${args[@]#"$ROOT"/}"
+    run_in_capi_image tools/lx _consumer "${stage#"$ROOT"/}"
   fi
   echo "lx: test capi-consumer OK"
 }
@@ -288,8 +276,7 @@ cmd_dist() {
   test_capi_consumer "$preset"
   local stage version platform arch
   stage="$(preset_dir "$preset")/stage"
-  version=$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null \
-    || (. "$ROOT/sync/upstream.env" && echo "$UPSTREAM_VERSION"))
+  version=$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null || echo "$UPSTREAM_VERSION")
   version=${version#v}  # tag v0.2.0 (or v0.2.0-1, a later release) names UPSTREAM_VERSION 0.2.0
   arch=$(uname -m)
   # dist builds in the Linux image, which has this machine's architecture.
@@ -341,16 +328,16 @@ cmd_test() {
       *) extra+=("$1"); shift ;;
     esac
   done
-  [[ $suite == capi-consumer ]] && { test_capi_consumer "$preset"; return; }
+  [[ -z $shard || $suite == parity ]] || { echo "lx: --shard is for parity" >&2; exit 2; }
+  case $suite in
+    capi-consumer) test_capi_consumer "$preset"; return ;;  # from the host: it uses two images
+  esac
   in_image || run_in_image tools/lx test "$suite" --preset "$preset" ${shard:+--shard "$shard"} -- ${extra[@]+"${extra[@]}"}
   local dir; dir=$(preset_dir "$preset")
   case $suite in
     api|golden)
       # gtest binaries run directly, so `-- --gtest_filter=...` reaches gtest.
       cmd_build "$preset" -- --target "luxir_lib_${suite}_tests"
-      if [[ -n $shard ]]; then
-        export GTEST_SHARD_INDEX=$(( ${shard%/*} - 1 )) GTEST_TOTAL_SHARDS=${shard#*/}
-      fi
       "$dir/bin/luxir_lib_${suite}_tests" "${GTEST_BRIEF[@]}" ${extra[@]+"${extra[@]}"} ;;
     capi)
       # The C suite; `-- NAME` runs the tests whose name contains NAME.
@@ -464,7 +451,7 @@ case $cmd in
   setup) cmd_setup ;;
   test) cmd_test "$@" ;;
   preset) echo "$(upstream_preset "${1:?preset name}") $(preset_args "$1" | paste -sd' ' -)" ;;
-  _consumer) n=$1 src=$2 a=$3 h=$4; consumer_test "$n" "$ROOT/$src" "$ROOT/$a" "$ROOT/$h" ;;
+  _consumer) consumer_test "$ROOT/$1" ;;  # in the capi image
   dist) cmd_dist "$@" ;;
   shell) if in_image; then exec "${@:-bash}"; else run_in_image "${@:-bash}"; fi ;;
   image) if [[ ${1:-} == pull ]]; then exec "${CONTAINER_ENGINE:-docker}" pull "$(image_ref)"; else image_ref; fi ;;

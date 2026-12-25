@@ -145,17 +145,14 @@ def check_ascii(root):
     return probs
 
 
+def _dep_name(d):
+    return d if isinstance(d, str) else d["name"]
+
+
 def _dep_names(manifest):
-    names = set()
-
-    def add(items):
-        for d in items or []:
-            names.add(d if isinstance(d, str) else d["name"])
-
-    add(manifest.get("dependencies"))
-    for feat in (manifest.get("features") or {}).values():
-        add(feat.get("dependencies"))
-    return names
+    """Every dependency of a vcpkg.json, those of its features included."""
+    return {_dep_name(d) for part in (manifest, *manifest.get("features", {}).values())
+            for d in part.get("dependencies", [])}
 
 
 def check_deps(root):
@@ -259,10 +256,6 @@ OWN_PORT_MANIFEST = "vcpkg/ports/luxir-lib/vcpkg.json"
 PORT_HOST_TOOLS = {"vcpkg-cmake", "vcpkg-cmake-config"}
 
 
-def _dep_name(d):
-    return d if isinstance(d, str) else d.get("name")
-
-
 def check_own_port(root):
     """luxir-lib's port carries the upstream version and the root manifest's dependencies."""
     path = root / OWN_PORT_MANIFEST
@@ -293,12 +286,6 @@ def _case_labels(text, func=None):
     else:
         body, pat = text, r"^  ([a-z][a-z|-]*)\) "
     return {label for m in re.finditer(pat, body, re.M) for label in m.group(1).split("|")}
-
-
-def _early_suites(text):
-    """Suites cmd_test dispatches before its case (`[[ $suite == name ]] && ...`)."""
-    m = re.search(r"^cmd_test\(\) \{\n(.*?)^\}", text, re.M | re.S)
-    return set(re.findall(r"\[\[ \$suite == ([a-z][a-z-]*) \]\]", m.group(1))) if m else set()
 
 
 def agent_docs(root):
@@ -340,7 +327,7 @@ def check_docs(root):
         return []
     text = lx.read_text()
     commands = _case_labels(text)
-    args = {"test": _case_labels(text, "cmd_test") | _early_suites(text), "sync": _case_labels(text, "cmd_sync"),
+    args = {"test": _case_labels(text, "cmd_test"), "sync": _case_labels(text, "cmd_sync"),
             "build": _case_labels(text, "upstream_preset")}
     resolves = _link_resolver(root)
     probs = []
@@ -430,10 +417,8 @@ def _count(root, rel, sub, suffixes):
 def summary(root):
     root = Path(root)
     se, st = _count(root, "sync/exclude-src.txt", "src", {".cpp", ".h"})
-    te, tt = _count(root, "sync/exclude-tests.txt", "test", {".cpp"})
     budget = int(read_env(root).get("PATCH_BUDGET", "0"))
-    return (f"src excluded {se}/{st} files, tests excluded {te}/{tt} files, "
-            f"patches {patch_count(root)}/{budget}")
+    return f"src excluded {se}/{st} files, patches {patch_count(root)}/{budget}"
 
 
 def parity_summary(root):
