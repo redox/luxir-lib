@@ -1,0 +1,20 @@
+{
+   "docs": [
+      {
+         "_highlight_": {
+            "body_t": [
+               "The <em>pony</em> ran. A &lt;small&gt; <em>pony</em>!"
+            ]
+         },
+         "id": "p1"
+      },
+      {
+         "_highlight_": {
+            "body_t": [
+               "One <em>pony</em>"
+            ]
+         },
+         "id": "p3"
+      }
+   ]
+}

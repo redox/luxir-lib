@@ -1,0 +1,1 @@
+{"query":"*:*","limit":0,"ops":{"first":{"composite_facet":{"sources":[{"field":"brand_s"},{"field":"year_i","gap":10}],"limit":2}},"next":{"composite_facet":{"sources":[{"field":"brand_s"},{"field":"year_i","gap":10}],"limit":2,"after":["ace",1960]}}}}
