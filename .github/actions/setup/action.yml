@@ -1,7 +1,7 @@
 name: luxir-lib setup
 description: >-
-  Frees runner disk, fetches upstream's pinned sources, pulls the dev image named by
-  sync/upstream.env and restores the ccache for one preset. Expects a recursive checkout.
+  Frees runner disk, pulls the dev image named by sync/upstream.env and restores the
+  ccache for one preset, and for dist the PIC builds. Expects a recursive checkout.
 inputs:
   preset:
     description: ccache to restore, by tools/lx preset (dev, release, asan, package, dist) or parity
@@ -19,6 +19,12 @@ outputs:
   cache-dir:
     description: LUXIR_LIB_CACHE_DIR used by tools/lx
     value: ${{ steps.env.outputs.cache-dir }}
+  pic-key:
+    description: 'dist: cache key of the PIC builds (tools/pic)'
+    value: ${{ steps.pic-key.outputs.key }}
+  pic-cache-hit:
+    description: 'dist: "true" when the PIC builds were restored for this exact key'
+    value: ${{ steps.pic-cache.outputs.cache-hit }}
 runs:
   using: composite
   steps:
@@ -40,9 +46,6 @@ runs:
         echo "ccache-key=ccache-$PRESET-$key-cpu$cpu" >> "$GITHUB_OUTPUT"
         echo "cache-dir=$RUNNER_TEMP/luxir-lib-cache" >> "$GITHUB_OUTPUT"
         echo "LUXIR_LIB_CACHE_DIR=$RUNNER_TEMP/luxir-lib-cache" >> "$GITHUB_ENV"
-    - name: Fetch upstream's pinned sources
-      shell: bash
-      run: bash upstream/deps/fetch_sources.sh
     - name: Restore ccache
       uses: actions/cache/restore@v4
       with:
@@ -54,6 +57,26 @@ runs:
       run: |
         mkdir -p "$LUXIR_LIB_CACHE_DIR/ccache"
         printf 'max_size = 3G\ncompression = true\n' >| "$LUXIR_LIB_CACHE_DIR/ccache/ccache.conf"
+    # The PIC GCC runtime and dependency builds (tools/pic) take hours cold; cache
+    # the runtime and vcpkg's binary archives, from which the dependencies reinstall.
+    - name: Key the PIC builds
+      id: pic-key
+      if: inputs.preset == 'dist'
+      shell: bash
+      env:
+        IMAGE_KEY: ${{ steps.env.outputs.key }}
+      run: |
+        echo "key=pic-${RUNNER_ARCH}-$(python3 tools/pic/key.py runtime . "$IMAGE_KEY")-$(python3 tools/pic/key.py deps . "$IMAGE_KEY")" >> "$GITHUB_OUTPUT"
+    - name: Restore the PIC builds
+      id: pic-cache
+      if: inputs.preset == 'dist'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ${{ steps.env.outputs.cache-dir }}/pic/runtime-*
+          ${{ steps.env.outputs.cache-dir }}/pic/vcpkg-archives
+        key: ${{ steps.pic-key.outputs.key }}
+        restore-keys: pic-${{ runner.arch }}-
     - name: Pull the dev image
       shell: bash
       run: tools/lx image pull > /dev/null && tools/lx image
