@@ -30,6 +30,7 @@ Upstream at the pin in `sync/upstream.env`; update rows during each sync.
 | Field variants, per-field index/column/stored choices | Schema and fields | via-json | - |
 | Analyzers, tokenizers, token filters | Text analysis | via-json | - |
 | Custom analyzers through plugins | Text analysis | missing | - |
+| Field types through plugins | Schema and fields | missing | - |
 | Add / overwrite documents by id | Indexing and ingest | exposed | `CollectionTest.AddCommitSearch` |
 | Update with inline commit | Indexing and ingest | exposed | `CollectionTest.UpdateWithInlineCommit` |
 | Delete by id | Indexing and ingest | exposed | `CollectionTest.RemoveById` |
@@ -41,9 +42,14 @@ Upstream at the pin in `sync/upstream.env`; update rows during each sync.
 | Concurrent update and search | Indexing and ingest | exposed | `CollectionTest.ConcurrentUpdateAndSearch` |
 | Query tree: match, term, phrase, boolean, range, fuzzy, prefix, regex | Queries | via-json | `golden/boolean-range` |
 | Query expression language | Queries | via-json | `golden/boolean-range` |
+| Search box input (`simple_query`): field weights, qualifiers | Queries | via-json | `golden/simple-query-qualifiers` |
 | Scoring, sorting, paging, min_score, named queries | Search and ranking | via-json | `golden/boolean-range` (sort) |
+| Sort `missing` and multi-value `mode` | Search and ranking | via-json | `golden/sort-missing-mode` |
+| Highlighting (`highlight`: tagged fragments or parts) | Search and ranking | via-json | `golden/highlight` |
 | Match counts (`count_limit`) | Search and ranking | via-json | `CollectionTest.FoundIsOptInLikeUpstream` |
 | Field facets | Facets and analytics | via-json | `golden/field-facet` |
+| Composite facets, paged in key order (`after`, `next_after`) | Facets and analytics | via-json | `golden/composite-facet` |
+| Mergeable sketch states (`percentile_state`, `cardinality_state`, `*_merge`) | Facets and analytics | via-json | `golden/sketch-states` |
 | Range, query and nested facets; metrics; analytics ops | Facets and analytics | via-json | - |
 | Vector search (flat, HNSW, IVF; filters) | Vector search | via-json | - |
 | Hybrid fusion | Vector search | via-json | - |

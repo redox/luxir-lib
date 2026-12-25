@@ -1,0 +1,1 @@
+{"query":"body_t:pony","sort":["id"],"fields":["id"],"highlight":{"fields":["body_t"],"max_fragments":0}}

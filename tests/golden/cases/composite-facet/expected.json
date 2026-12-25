@@ -1,0 +1,49 @@
+{
+   "docs": [],
+   "ops": {
+      "first": {
+         "buckets": [
+            {
+               "count": 2,
+               "val": [
+                  "ace",
+                  1960
+               ]
+            },
+            {
+               "count": 1,
+               "val": [
+                  "tor",
+                  1930
+               ]
+            }
+         ],
+         "next_after": [
+            "tor",
+            1930
+         ]
+      },
+      "next": {
+         "buckets": [
+            {
+               "count": 1,
+               "val": [
+                  "tor",
+                  1930
+               ]
+            },
+            {
+               "count": 1,
+               "val": [
+                  "tor",
+                  1960
+               ]
+            }
+         ],
+         "next_after": [
+            "tor",
+            1960
+         ]
+      }
+   }
+}

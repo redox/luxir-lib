@@ -39,6 +39,7 @@ test/basic_tests/TransportSecurityTest.cpp  # uses the gRPC or HTTP test server 
 test/basic_tests/UpdateAdmissionTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
 test/basic_tests/UpdateGateTest.cpp  # uses the gRPC or HTTP test server (GrpcLuxirTest.h / HttpReq.h)
 test/basic_tests/IndexWriterTest.cpp  # failedFlushCauseIsPrivateOnLaterRpc runs a GRPCServer and gRPC client; file-level exclusion drops its 166 other tests (follow-up: per-test exclusion)
+test/basic_tests/HighlighterTest.cpp  # HighlighterGrpcTest runs the gRPC test server (GrpcLuxirTest.h); file-level exclusion drops its 20 other tests (follow-up: per-test exclusion)
 test/test/GrpcClient.cpp  # gRPC client helper for the transport tests (links grpc++)
 test/basic_tests/ServerStartupTest.cpp  # starts GRPCServer (excluded transport)
 test/basic_tests/SystemdNotifyTest.cpp  # starts HttpServer (excluded transport)

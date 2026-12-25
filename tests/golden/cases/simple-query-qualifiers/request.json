@@ -1,0 +1,1 @@
+{"query":{"simple_query":{"q":"dune year:1965","fields":["title_t^2"],"qualifiers":{"year":{"fields":["year_i"],"filter":true}}}},"sort":["id"],"fields":["id"],"count_limit":-1}
