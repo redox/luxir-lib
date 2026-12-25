@@ -128,7 +128,7 @@ uint64_t readU64(const std::vector<std::byte>& file, size_t at) {
 TEST(BundleTest, RoundTripSearchesThroughCallbacks) {
   auto file = buildBundle();
   Reads reads;
-  auto reader = luxir_c::openBundle(readerOver(file, reads), file.size());
+  auto reader = luxir_c::openBundle(readerOver(file, reads), file.size()).reader;
   ASSERT_EQ(reader->segments().size(), 1u);
   EXPECT_EQ(reader->maxDoc(), DOCS);
   EXPECT_EQ(countHits(reader, R"({"match":{"body_t":"round"}})"), DOCS / 10);
@@ -146,7 +146,7 @@ TEST(BundleTest, OpenReadsTailFirst) {
 TEST(BundleTest, ReadsAreRanged) {
   auto file = buildBundle(20000);  // well past the open's 64 KiB tail read
   Reads reads;
-  auto reader = luxir_c::openBundle(readerOver(file, reads), file.size());
+  auto reader = luxir_c::openBundle(readerOver(file, reads), file.size()).reader;
   uint64_t opened = reads.bytes;
   EXPECT_LT(opened, file.size());
   EXPECT_EQ(countHits(reader, R"({"match":{"n_i":7}})"), 1);
@@ -158,7 +158,7 @@ TEST(BundleTest, NoThreadsStarted) {
   auto before = threadCount();
   auto file = buildBundle();
   Reads reads;
-  auto reader = luxir_c::openBundle(readerOver(file, reads), file.size());
+  auto reader = luxir_c::openBundle(readerOver(file, reads), file.size()).reader;
   EXPECT_EQ(countHits(reader, R"({"match":{"body_t":"round"}})"), DOCS / 10);
   EXPECT_EQ(threadCount(), before);
 }
@@ -186,14 +186,14 @@ TEST(BundleTest, OtherEngineVersionIsFormatError) {
   uint64_t footerOffset = readU64(file, trailer), footerLength = readU64(file, trailer + 8);
   // footer = u32 format_version | u32 length | engine version bytes | ...
   size_t engine = (size_t)footerOffset + 8;
-  ASSERT_EQ(std::memcmp(file.data() + engine, luxir_c::engineVersion().data(), luxir_c::engineVersion().size()), 0);
+  ASSERT_EQ(std::memcmp(file.data() + engine, luxir_version(), std::strlen(luxir_version())), 0);
   file[engine] = file[engine] == (std::byte)'9' ? (std::byte)'8' : (std::byte)'9';
   writeU64(file, trailer + 16, XXH3_64bits(file.data() + footerOffset, (size_t)footerLength));
   Reads reads;
   auto [code, message] = errorOf([&] { luxir_c::openBundle(readerOver(file, reads), file.size()); });
   EXPECT_EQ(code, LUXIR_E_FORMAT) << message;
   EXPECT_NE(message.find("reindex"), std::string::npos) << message;
-  EXPECT_NE(message.find(luxir_c::engineVersion()), std::string::npos) << message;
+  EXPECT_NE(message.find(luxir_version()), std::string::npos) << message;
 }
 
 TEST(BundleTest, ComponentsRecordTheirXxh3) {

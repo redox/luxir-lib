@@ -1,4 +1,4 @@
-// TopCollector, collectDocOrder (collectors.h).
+// TopCollector, collectDocOrder, countDocs (collectors.h).
 #include "collectors.h"
 
 #include <algorithm>
@@ -15,27 +15,32 @@ bool before(const Hit& a, const Hit& b) {
   return a.doc < b.doc;
 }
 
-int32_t first(luxir::Query::Scorer& scorer, int32_t begin) { return begin > 0 ? scorer.advance(begin) : scorer.next(); }
+// Calls visit(doc) for each match in [begin, end) until it returns false.
+template <class F>
+void eachDoc(luxir::Query::Scorer& scorer, int32_t begin, int32_t end, F&& visit) {
+  int32_t doc = begin > 0 ? scorer.advance(begin) : scorer.next();
+  while (doc != luxir::PostingsReader::END && doc < end && visit(doc)) doc = scorer.next();
+}
 
 }  // namespace
 
 void TopCollector::collect(luxir::Query::Scorer& scorer, uint32_t segment, int32_t begin, int32_t end) {
-  for (int32_t doc = first(scorer, begin); doc != luxir::PostingsReader::END && doc < end; doc = scorer.next()) {
+  eachDoc(scorer, begin, end, [&](int32_t doc) {
     Hit hit{segment, doc, scorer.score()};
-    if (limit == 0 || heap.size() < limit) {
+    if (limit == 0) {
       heap.push_back(hit);
-      if (limit != 0) {
-        std::push_heap(heap.begin(), heap.end(), before);  // front: the worst kept hit
-        if (heap.size() == limit) scorer.setMinCompetitiveScore(heap.front().score);
-      }
-      continue;
+      return true;
     }
-    if (!before(hit, heap.front())) continue;
-    std::pop_heap(heap.begin(), heap.end(), before);
-    heap.back() = hit;
+    if (heap.size() == limit) {
+      if (!before(hit, heap.front())) return true;  // front: the worst kept hit
+      std::pop_heap(heap.begin(), heap.end(), before);
+      heap.pop_back();
+    }
+    heap.push_back(hit);
     std::push_heap(heap.begin(), heap.end(), before);
-    scorer.setMinCompetitiveScore(heap.front().score);
-  }
+    if (heap.size() == limit) scorer.setMinCompetitiveScore(heap.front().score);
+    return true;
+  });
 }
 
 std::vector<Hit> TopCollector::take() {
@@ -45,12 +50,22 @@ std::vector<Hit> TopCollector::take() {
 
 bool collectDocOrder(luxir::Query::Scorer& scorer, uint32_t segment, int32_t begin, int32_t end, uint64_t limit,
                      bool scores, std::vector<Hit>& out) {
-  if (limit != 0 && out.size() >= limit) return true;
-  for (int32_t doc = first(scorer, begin); doc != luxir::PostingsReader::END && doc < end; doc = scorer.next()) {
+  bool full = false;
+  eachDoc(scorer, begin, end, [&](int32_t doc) {
     out.push_back({segment, doc, scores ? scorer.score() : 0.0f});
-    if (limit != 0 && out.size() >= limit) return true;
-  }
-  return false;
+    full = limit != 0 && out.size() == limit;
+    return !full;
+  });
+  return full;
+}
+
+uint64_t countDocs(luxir::Query::Scorer& scorer, int32_t begin, int32_t end) {
+  uint64_t n = 0;
+  eachDoc(scorer, begin, end, [&](int32_t) {
+    n++;
+    return true;
+  });
+  return n;
 }
 
 }  // namespace luxir_c

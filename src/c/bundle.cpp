@@ -2,6 +2,7 @@
 #include "bundle.h"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <memory_resource>
@@ -13,7 +14,6 @@
 
 #include "bundle_directory.h"
 #include "internal.h"
-#include "version.h"
 
 #include "luxir/index/CommitSnapshot.h"
 #include "luxir/schema/SchemaCache.h"
@@ -100,14 +100,12 @@ std::shared_ptr<luxir::CacheStorage> cacheStorage() {
   return storage;
 }
 
-// What the returned reader keeps alive.
-struct OpenedBundle {
+// What an open bundle's reader keeps alive.
+struct ReaderOwner {
   std::shared_ptr<luxir::Directory> dir;
   std::shared_ptr<const luxir::CommitSnapshot> snapshot;
   std::unique_ptr<luxir::IndexReader> reader;
 };
-
-}  // namespace
 
 // Pins a request holds: counted, no ceiling (the cache's capacity bounds them).
 class SessionPins final : public luxir::PinAccount {
@@ -120,6 +118,8 @@ public:
   uint64_t pinnedBytes() const noexcept override { return retained.load(std::memory_order_relaxed); }
 };
 
+}  // namespace
+
 struct ReadSession::Impl {
   std::shared_ptr<SessionPins> pins = std::make_shared<SessionPins>();
   luxir::ReadScope scope{luxir::ReadRole::REQUEST, pins};
@@ -128,8 +128,6 @@ struct ReadSession::Impl {
 
 ReadSession::ReadSession() : impl(std::make_unique<Impl>()) {}
 ReadSession::~ReadSession() = default;
-
-std::string engineVersion() { return LUXIR_C_VERSION; }
 
 void writeBundle(luxir::Directory& dir, const luxir::CommitSnapshot& snapshot, std::string_view rowKey,
                  const std::function<void(const void*, size_t)>& sink) {
@@ -157,7 +155,7 @@ void writeBundle(luxir::Directory& dir, const luxir::CommitSnapshot& snapshot, s
   }
   std::string footer;
   putU32(footer, FORMAT_VERSION);
-  putStr(footer, engineVersion());
+  putStr(footer, luxir_version());
   putStr(footer, std::string_view((const char*)snapshot.bytes->data(), snapshot.bytes->size()));
   putStr(footer, info.schema_file.name);
   putStr(footer, rowKey);
@@ -202,15 +200,13 @@ BundleFooter readFooter(const ReadFn& read, uint64_t size) {
   if (XXH3_64bits(footer, (size_t)footerLength) != checksum) formatError("corrupt index file: footer checksum mismatch");
 
   Cursor in{footer, (size_t)footerLength};
-  BundleFooter out;
-  out.formatVersion = in.u32();
-  if (out.formatVersion != FORMAT_VERSION)
-    formatError("index file format " + std::to_string(out.formatVersion) + ", this engine reads format " +
+  if (uint32_t version = in.u32(); version != FORMAT_VERSION)
+    formatError("index file format " + std::to_string(version) + ", this engine reads format " +
                 std::to_string(FORMAT_VERSION) + ": reindex");
-  out.engineVersion = in.str();
-  if (out.engineVersion != engineVersion())
-    formatError("index built by engine " + out.engineVersion + ", this is engine " + engineVersion() +
+  if (auto engine = in.str(); engine != luxir_version())
+    formatError("index built by engine " + engine + ", this is engine " + luxir_version() +
                 ": reindex with this version");
+  BundleFooter out;
   auto manifest = in.str();
   out.manifest.resize(manifest.size());
   std::memcpy(out.manifest.data(), manifest.data(), manifest.size());
@@ -230,28 +226,27 @@ BundleFooter readFooter(const ReadFn& read, uint64_t size) {
   return out;
 }
 
-std::shared_ptr<luxir::IndexReader> openBundle(ReadFn read, uint64_t size, BundleFooter* footerOut) {
+OpenBundle openBundle(ReadFn read, uint64_t size) {
   auto footer = readFooter(read, size);
-  if (footerOut != nullptr) *footerOut = footer;
-  auto opened = std::make_shared<OpenedBundle>();
-  auto bundle = std::make_shared<BundleDirectory>(read, footer.components);
+  auto owner = std::make_shared<ReaderOwner>();
+  auto bundle = std::make_shared<BundleDirectory>(std::move(read), footer.components);
   auto storage = cacheStorage();
-  opened->dir = std::make_shared<luxir::CacheDirectory>(bundle, storage, storage->memory());
+  owner->dir = std::make_shared<luxir::CacheDirectory>(bundle, storage, storage->memory());
   auto bytes = std::make_shared<const std::vector<std::byte>>(std::move(footer.manifest));
   std::pmr::monotonic_buffer_resource arena;
   try {
     auto info = luxir::Manifest::decode(bytes, arena);
     if (info.schema_file.name != footer.schemaFile) formatError("corrupt index file: schema file mismatch");
     luxir::SchemaCache schemas;
-    auto schema = schemas.load(*opened->dir, info);
-    opened->snapshot = luxir::CommitSnapshot::fromBytes(bytes, std::move(schema));
+    auto schema = schemas.load(*owner->dir, info);
+    owner->snapshot = luxir::CommitSnapshot::fromBytes(bytes, std::move(schema));
   } catch (const Error&) {
     throw;
   } catch (const std::exception& e) {
     formatError(std::string("corrupt index file: ") + e.what());
   }
-  opened->reader = std::make_unique<luxir::IndexReader>(*opened->dir, *opened->snapshot);
-  return std::shared_ptr<luxir::IndexReader>(opened, opened->reader.get());
+  owner->reader = std::make_unique<luxir::IndexReader>(*owner->dir, *owner->snapshot);
+  return {std::shared_ptr<luxir::IndexReader>(owner, owner->reader.get()), std::move(footer.rowKey)};
 }
 
 }  // namespace luxir_c

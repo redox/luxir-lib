@@ -7,7 +7,7 @@ get_filename_component(_luxir_c_root "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLU
 if(NOT TARGET luxir_lib::c)
   add_library(luxir_lib::c STATIC IMPORTED)
   set_target_properties(luxir_lib::c PROPERTIES
-    IMPORTED_LOCATION "${_luxir_c_root}/lib/@LUXIR_C_ARCHIVE_NAME@"
+    IMPORTED_LOCATION "${_luxir_c_root}/lib/libluxir_c.a"
     INTERFACE_INCLUDE_DIRECTORIES "${_luxir_c_root}/include"
     INTERFACE_LINK_LIBRARIES "@LUXIR_C_SYSTEM_LIBS@")
 endif()

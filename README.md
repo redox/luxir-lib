@@ -26,6 +26,6 @@ target_link_libraries(app PRIVATE luxir_lib::luxir_lib)
 See [examples/basic/main.cpp](examples/basic/main.cpp). More: [architecture](docs/architecture.md),
 [testing](docs/testing.md), [upstream sync](docs/upstream-sync.md), [coverage](sync/coverage.md).
 
-Agents: start with [AGENTS.md](AGENTS.md). Design: [docs/architecture.md](docs/architecture.md).
+Agents: start with [AGENTS.md](AGENTS.md).
 
 Licensed under Apache-2.0; see [NOTICE](NOTICE).

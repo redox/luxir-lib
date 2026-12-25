@@ -26,29 +26,6 @@ namespace api = luxir::api;
   throw Error((ErrorKind)e.kind, std::string(e.code), std::string(e.message));
 }
 
-std::string jsonString(std::string_view s) {
-  std::string out = "\"";
-  for (unsigned char c : s) {
-    switch (c) {
-      case '"': out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n"; break;
-      case '\r': out += "\\r"; break;
-      case '\t': out += "\\t"; break;
-      default:
-        if (c < 0x20) {
-          static const char* hex = "0123456789abcdef";
-          out += "\\u00";
-          out += hex[c >> 4];
-          out += hex[c & 15];
-        } else {
-          out += (char)c;
-        }
-    }
-  }
-  return out + "\"";
-}
-
 // Base-from-member: the request view must exist before luxir::SearchRequest borrows
 // it (same pattern as upstream test/test/LocalReq.h).
 struct RequestViewHolder {
@@ -118,18 +95,17 @@ SearchResult runSearch(luxir::LuxirNode& node, const std::string& collection, co
   return out;
 }
 
-}  // namespace
+using BuildUpdate = std::function<void(luxir::UpdateSubmission&)>;
 
-UpdateResult Collection::update(std::string_view update_json) {
-  NodeRef node(*state_);
+UpdateResult runUpdate(luxir::LuxirNode& node, const std::string& collection, const BuildUpdate& build) {
   std::shared_ptr<luxir::UpdateResult> completion;
   try {
     auto submission = std::make_unique<luxir::UpdateSubmission>();
-    submission->parseJson(update_json);
-    submission->request.collection = api::build::arenaStr(submission->arena, name_);
+    build(*submission);
+    submission->request.collection = api::build::arenaStr(submission->arena, collection);
     auto promise = std::make_shared<std::promise<std::shared_ptr<luxir::UpdateResult>>>();
     auto future = promise->get_future();
-    luxir::submitUpdate(*node, std::move(submission),
+    luxir::submitUpdate(node, std::move(submission),
                         [promise](std::shared_ptr<luxir::UpdateResult> r) { promise->set_value(std::move(r)); });
     completion = future.get();
   } catch (...) {
@@ -148,6 +124,13 @@ UpdateResult Collection::update(std::string_view update_json) {
   return out;
 }
 
+}  // namespace
+
+UpdateResult Collection::update(std::string_view update_json) {
+  NodeRef node(*state_);
+  return runUpdate(*node, name_, [&](luxir::UpdateSubmission& submission) { submission.parseJson(update_json); });
+}
+
 UpdateResult Collection::add(std::string_view docs_json_array) {
   std::string body = "{\"docs\":";
   body += docs_json_array;
@@ -156,13 +139,14 @@ UpdateResult Collection::add(std::string_view docs_json_array) {
 }
 
 UpdateResult Collection::remove(std::span<const std::string> ids) {
-  std::string body = "{\"delete_ids\":[";
-  for (size_t i = 0; i < ids.size(); i++) {
-    if (i) body += ',';
-    body += jsonString(ids[i]);
-  }
-  body += "]}";
-  return update(body);
+  NodeRef node(*state_);
+  return runUpdate(*node, name_, [&](luxir::UpdateSubmission& submission) {
+    auto* out = api::build::allocArray(submission.request.delete_ids, ids.size(), submission.arena);
+    for (size_t i = 0; i < ids.size(); i++) {
+      out[i] = api::build::arenaStr(submission.arena, ids[i]);
+      submission.bytes += (int64_t)(sizeof(std::string_view) + ids[i].size());
+    }
+  });
 }
 
 CommitInfo Collection::commit() {

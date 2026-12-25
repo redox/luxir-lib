@@ -57,20 +57,6 @@ jobs:
         uses: ./.github/actions/setup
         with:
           preset: dist
-      - id: pic-key
-        if: runner.os == 'Linux'
-        env:
-          IMAGE_KEY: ${{ steps.setup.outputs.image-key }}
-        run: |
-          echo "key=pic-${RUNNER_ARCH}-$(python3 tools/pic/key.py runtime . "$IMAGE_KEY")-$(python3 tools/pic/key.py deps . "$IMAGE_KEY")" >> "$GITHUB_OUTPUT"
-      - if: runner.os == 'Linux'
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ${{ steps.setup.outputs.cache-dir }}/pic/runtime-*
-            ${{ steps.setup.outputs.cache-dir }}/pic/vcpkg-archives
-          key: ${{ steps.pic-key.outputs.key }}
-          restore-keys: pic-${{ runner.arch }}-
       - id: setup-macos
         if: runner.os == 'macOS'
         uses: ./.github/actions/setup-macos

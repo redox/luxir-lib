@@ -2,7 +2,7 @@
 // sequentially, and read back through ranged reads (a luxir_reader).
 //
 //   [component payloads][footer][trailer]
-//   footer  = u32 format_version | str engine_version | bytes manifest | str schema_file
+//   footer  = u32 format_version | str luxir_version() | bytes manifest | str schema_file
 //           | str row_key | u32 n | n x (str name, u64 offset, u64 length, u64 xxh3_64)
 //           (str/bytes = u32 length + raw)
 //   trailer = u64 footer_offset | u64 footer_length | u64 xxh3_64(footer) | "LUXIRIDX"
@@ -29,9 +29,6 @@ constexpr uint32_t FORMAT_VERSION = 1;
 constexpr uint64_t TRAILER_BYTES = 32;
 constexpr uint64_t TAIL_READ_BYTES = 64 * 1024;
 
-// The engine an index file is bound to: luxir_version().
-std::string engineVersion();
-
 // Reads len bytes at offset into buf; throws on failure. Called from several threads.
 using ReadFn = std::function<void(void* buf, size_t len, uint64_t offset)>;
 
@@ -42,9 +39,8 @@ struct Component {
   uint64_t xxh3;  // of the component's bytes; recorded at build time, not checked on open
 };
 
+// What follows the format and engine versions, which readFooter requires to be its own.
 struct BundleFooter {
-  uint32_t formatVersion;
-  std::string engineVersion;
   std::vector<std::byte> manifest;
   std::string schemaFile;
   std::string rowKey;  // the column search returns as each hit's row key
@@ -73,8 +69,10 @@ public:
   ReadSession& operator=(const ReadSession&) = delete;
 };
 
-// A reader over the bundle; it keeps its directory (and read) alive. footer, when
-// given, receives the bundle's footer.
-std::shared_ptr<luxir::IndexReader> openBundle(ReadFn read, uint64_t size, BundleFooter* footer = nullptr);
+struct OpenBundle {
+  std::shared_ptr<luxir::IndexReader> reader;  // keeps its directory (and read) alive
+  std::string rowKey;
+};
+OpenBundle openBundle(ReadFn read, uint64_t size);
 
 }  // namespace luxir_c

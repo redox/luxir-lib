@@ -28,9 +28,12 @@ public:
   std::vector<Hit> take();
 };
 
-// Appends docs of [begin, end) in doc order until out holds limit hits (0: all).
+// Appends docs of [begin, end) in doc order until out, which holds fewer, holds limit hits (0: all).
 // Returns whether the limit was reached.
 bool collectDocOrder(luxir::Query::Scorer& scorer, uint32_t segment, int32_t begin, int32_t end, uint64_t limit,
                      bool scores, std::vector<Hit>& out);
+
+// How many docs of [begin, end) match.
+uint64_t countDocs(luxir::Query::Scorer& scorer, int32_t begin, int32_t end);
 
 }  // namespace luxir_c

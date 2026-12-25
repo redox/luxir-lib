@@ -47,6 +47,21 @@ LX_TEST(test_null_arguments_are_invalid) {
   LX_CHECK_STATUS(luxir_count(NULL, NULL, 0, 0, &count), LUXIR_E_INVALID_ARGUMENT);
 }
 
+/* A schema that breaks Arrow's rules (a NULL child, a column with no format) is refused. */
+LX_TEST(test_malformed_arrow_schema_is_invalid) {
+  struct ArrowSchema rid = {.format = "L", .name = "rid"};
+  struct ArrowSchema no_format = {.name = "body"};
+  struct ArrowSchema* null_child[] = {&rid, NULL};
+  struct ArrowSchema* no_format_child[] = {&rid, &no_format};
+  luxir_build_options options = {.row_key_column = "rid"};
+  struct ArrowSchema schema = {.format = "+s", .n_children = 2, .children = null_child};
+  LX_CHECK(luxir_builder_new(&schema, &options) == NULL);
+  LX_CHECK_EQ_INT(luxir_last_error_code(), LUXIR_E_INVALID_ARGUMENT);
+  schema.children = no_format_child;
+  LX_CHECK(luxir_builder_new(&schema, &options) == NULL);
+  LX_CHECK_EQ_INT(luxir_last_error_code(), LUXIR_E_INVALID_ARGUMENT);
+}
+
 LX_TEST(test_free_functions_accept_null) {
   luxir_builder_free(NULL);
   luxir_index_close(NULL);

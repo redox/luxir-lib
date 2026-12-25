@@ -4,12 +4,15 @@ description: >-
   Ninja and ccache, and vcpkg at /opt/vcpkg on upstream's baseline with a restored
   binary cache; then tools/lx setup installs the Release dependencies.
 outputs:
-  image-key:
-    description: DEV_IMAGE_KEY from sync/upstream.env (keys the ccache like the Linux jobs)
-    value: ${{ steps.env.outputs.key }}
+  ccache-key:
+    description: ccache key prefix, by the pin like the Linux jobs' (save under it plus github.sha)
+    value: ${{ steps.env.outputs.ccache-key }}
   ccache-dir:
     description: CCACHE_DIR used by the build
     value: ${{ steps.env.outputs.ccache-dir }}
+  vcpkg-key:
+    description: Cache key of the vcpkg binary cache (this dependency set)
+    value: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
   vcpkg-cache-hit:
     description: '"true" when the vcpkg binary cache was restored for this exact dependency set'
     value: ${{ steps.vcpkg-cache.outputs.cache-hit }}
@@ -20,7 +23,7 @@ runs:
       id: env
       shell: bash
       run: |
-        echo "key=$(sed -n 's/^DEV_IMAGE_KEY=//p' sync/upstream.env)" >> "$GITHUB_OUTPUT"
+        echo "ccache-key=ccache-dist-macos-15-$(sed -n 's/^DEV_IMAGE_KEY=//p' sync/upstream.env)" >> "$GITHUB_OUTPUT"
         echo "ccache-dir=$HOME/.cache/ccache-dist" >> "$GITHUB_OUTPUT"
         echo "CCACHE_DIR=$HOME/.cache/ccache-dist" >> "$GITHUB_ENV"
         echo "VCPKG_BINARY_SOURCES=clear;files,$HOME/.cache/vcpkg/archives,readwrite" >> "$GITHUB_ENV"
@@ -49,8 +52,8 @@ runs:
       uses: actions/cache/restore@v4
       with:
         path: ${{ steps.env.outputs.ccache-dir }}
-        key: ccache-dist-macos-15-${{ steps.env.outputs.key }}-${{ github.sha }}
-        restore-keys: ccache-dist-macos-15-${{ steps.env.outputs.key }}-
+        key: ${{ steps.env.outputs.ccache-key }}-${{ github.sha }}
+        restore-keys: ${{ steps.env.outputs.ccache-key }}-
     - name: tools/lx setup
       shell: bash
       run: tools/lx setup

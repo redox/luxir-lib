@@ -1,8 +1,6 @@
 // luxir_search, luxir_count: one lowered query over an open index, no LuxirNode.
-#include <omp.h>
-
 #include <algorithm>
-#include <cstdlib>
+#include <cstring>
 #include <numeric>
 #include <vector>
 
@@ -35,14 +33,12 @@ struct DocRange {
 DocRange docRange(luxir::IndexReader& reader, uint32_t begin, uint32_t end) {
   if (end != 0 && begin >= end)
     invalid("doc range [" + std::to_string(begin) + ", " + std::to_string(end) + ") is empty");
-  int64_t maxDoc = 0;
-  for (auto& segment : reader.segments()) maxDoc += segment.maxDoc();
-  int64_t e = end == 0 ? maxDoc : std::min<int64_t>(end, maxDoc);
+  int64_t e = end == 0 ? reader.maxDoc() : std::min<int64_t>(end, reader.maxDoc());
   return {std::min<int64_t>(begin, e), e};
 }
 
 bool wholeIndex(luxir::IndexReader& reader, DocRange range) {
-  return range.begin == 0 && range.end == docRange(reader, 0, 0).end;
+  return range.begin == 0 && range.end == reader.maxDoc();
 }
 
 // [begin, end) of range inside one segment.
@@ -57,19 +53,16 @@ struct Execution {
   luxir::api::Query wire;  // the prepared query with this call's search width
   luxir::MemPool pool;
   google::protobuf::Arena arena;
-  luxir::Query* query = nullptr;
-  luxir::Query::Context* context = nullptr;
-  luxir::Query::Weight* weight = nullptr;
+  luxir::Query::Weight* weight = nullptr;  // nullptr: the query matches nothing
   std::unique_ptr<luxir::Query::Weight::PreparedWeight> prepared;
   std::vector<luxir::DocSet*> domains;
 
   Execution(const luxir_index& index, const luxir_query& q, int32_t flags, uint32_t efSearch = 0)
       : wire(withSearchWidth(*q.wire, efSearch)) {
     auto schema = index.reader->schema();
-    query = lowerQuery(wire, *schema, &index.reader, pool, arena);
+    auto* query = lowerQuery(wire, *schema, &index.reader, pool, arena);
     if (query == nullptr) return;
-    context = luxir::Query::Context::create(&arena, pool, *index.reader);
-    weight = context->createRootWeight(*query, flags);
+    weight = luxir::Query::Context::create(&arena, pool, *index.reader)->createRootWeight(*query, flags);
     if (weight->needsPrepare()) {
       domains.assign(index.reader->segments().size(), nullptr);
       luxir::Query::Weight::PrepareContext prepare(*index.reader, domains, nullptr, nullptr);
@@ -77,13 +70,10 @@ struct Execution {
     }
   }
 
-  luxir::Query::SegmentSource* source() {
-    if (prepared) return prepared.get();
-    return weight;
-  }
-
-  luxir::Query::Scorer* scorer(luxir::IndexReader::Segment& segment) {
-    return source() == nullptr ? nullptr : source()->createScorer(pool, segment);
+  // What scores each segment. Only for a query that matches something.
+  luxir::Query::SegmentSource& source() {
+    if (prepared) return *prepared;
+    return *weight;
   }
 };
 
@@ -194,7 +184,6 @@ extern "C" int luxir_search(const luxir_index* index, const luxir_query* query, 
                             luxir_hits** out) {
   if (out != nullptr) *out = nullptr;
   return guard([&] {
-    omp_set_num_threads(1);
     requireArg(index, "index");
     requireArg(query, "query");
     requireArg(out, "out");
@@ -217,7 +206,7 @@ extern "C" int luxir_search(const luxir_index* index, const luxir_query* query, 
     ReadSession session;
     Execution run(*index, *query, flags, o.ef_search);
     std::vector<Hit> hits;
-    if (run.query != nullptr && range.begin < range.end) {
+    if (run.weight != nullptr) {
       // Every match of a constant-scoring query (regex, wildcard, fuzzy, ...) scores the
       // same, so its top K are its first K in doc order, as upstream's own collector
       // reduces them; scoring a walk of every match would give the same hits.
@@ -227,7 +216,7 @@ extern "C" int luxir_search(const luxir_index* index, const luxir_query* query, 
       for (uint32_t s = 0; s < segments.size(); s++) {
         auto [begin, end] = local(segments[s], range);
         if (begin >= end) continue;
-        auto* scorer = run.scorer(segments[s]);
+        auto* scorer = run.source().createScorer(run.pool, segments[s]);
         if (scorer == nullptr) continue;
         if (ranked) best.collect(*scorer, s, begin, end);
         else if (collectDocOrder(*scorer, s, begin, end, o.limit, scores, hits)) break;
@@ -242,7 +231,6 @@ extern "C" int luxir_search(const luxir_index* index, const luxir_query* query, 
 extern "C" int luxir_count(const luxir_index* index, const luxir_query* query, uint32_t doc_begin, uint32_t doc_end,
                            uint64_t* out) {
   return guard([&] {
-    omp_set_num_threads(1);
     requireArg(index, "index");
     requireArg(query, "query");
     requireArg(out, "out");
@@ -251,21 +239,18 @@ extern "C" int luxir_count(const luxir_index* index, const luxir_query* query, u
     ReadSession session;
     Execution run(*index, *query, 0);
     uint64_t n = 0;
-    if (run.query != nullptr && range.begin < range.end) {
+    if (run.weight != nullptr) {
       bool whole = wholeIndex(reader, range) && query->counts;
       for (auto& segment : reader.segments()) {
         auto [begin, end] = local(segment, range);
         if (begin >= end) continue;
-        if (whole && run.source() != nullptr) {
-          if (auto exact = luxir::QueryPrep::supplierCount(run.source()->scorerSupplier(run.pool, segment))) {
+        if (whole) {
+          if (auto exact = luxir::QueryPrep::supplierCount(run.source().scorerSupplier(run.pool, segment))) {
             n += (uint64_t)*exact;
             continue;
           }
         }
-        auto* scorer = run.scorer(segment);
-        if (scorer == nullptr) continue;
-        int32_t doc = begin > 0 ? scorer->advance(begin) : scorer->next();
-        for (; doc != luxir::PostingsReader::END && doc < end; doc = scorer->next()) n++;
+        if (auto* scorer = run.source().createScorer(run.pool, segment)) n += countDocs(*scorer, begin, end);
       }
     }
     *out = n;

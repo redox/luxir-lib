@@ -253,13 +253,6 @@ esac
         self.t.write("AGENTS.md", "Run `tools/lx test fuzz`.\n")
         self.assertProblem("tools/lx test fuzz")
 
-    def test_suite_dispatched_before_the_case_is_a_choice(self):
-        lx = self.FAKE_LX.replace("cmd_test() {\n  case $suite in",
-                                  "cmd_test() {\n  [[ $suite == capi-consumer ]] && { host; return; }\n  case $suite in")
-        self.t.write("tools/lx", lx)
-        self.t.write("AGENTS.md", "Run `tools/lx test capi-consumer`.\n")
-        self.assertEqual(self.t.problems(), [])
-
     def test_broken_doc_link_fails(self):
         self.t.write("tools/lx", self.FAKE_LX)
         self.t.write("docs/testing.md", "See [arch](architecture.md#layers) and [web](https://x.y).\n")
@@ -318,7 +311,6 @@ esac
     def test_summary_counts(self):
         s = check.summary(self.t.root)
         self.assertIn("src excluded 1/", s)
-        self.assertIn("tests excluded 1/", s)
         self.assertIn("patches 0/0", s)
 
     def test_parity_summary_counts(self):

@@ -136,23 +136,6 @@ jobs:
         uses: ./.github/actions/setup
         with:
           preset: dist
-      # The PIC GCC runtime and dependency builds (tools/pic) take hours cold; cache
-      # the runtime and vcpkg's binary archives, from which the dependencies reinstall.
-      - id: pic-key
-        if: runner.os == 'Linux'
-        env:
-          IMAGE_KEY: ${{ steps.setup.outputs.image-key }}
-        run: |
-          echo "key=pic-${RUNNER_ARCH}-$(python3 tools/pic/key.py runtime . "$IMAGE_KEY")-$(python3 tools/pic/key.py deps . "$IMAGE_KEY")" >> "$GITHUB_OUTPUT"
-      - id: pic-cache
-        if: runner.os == 'Linux'
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ${{ steps.setup.outputs.cache-dir }}/pic/runtime-*
-            ${{ steps.setup.outputs.cache-dir }}/pic/vcpkg-archives
-          key: ${{ steps.pic-key.outputs.key }}
-          restore-keys: pic-${{ runner.arch }}-
       - id: setup-macos
         if: runner.os == 'macOS'
         uses: ./.github/actions/setup-macos
@@ -162,13 +145,13 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/vcpkg/archives
-          key: vcpkg-macos-${{ hashFiles('upstream/deps/vcpkg.json', 'upstream/deps/triplets/**', 'upstream/deps/ports/**') }}
+          key: ${{ steps.setup-macos.outputs.vcpkg-key }}
       - name: tools/lx build ${{ matrix.preset }}
         id: build
         run: tools/lx build "$PRESET" -- --target luxir_c_prelinked
       # Only complete builds: a cache saved mid-build would be an exact hit forever after.
       - id: pic-done
-        if: always() && runner.os == 'Linux' && steps.pic-cache.outputs.cache-hit != 'true'
+        if: always() && runner.os == 'Linux' && steps.setup.outputs.pic-cache-hit != 'true'
         env:
           PIC: ${{ steps.setup.outputs.cache-dir }}/pic
         run: |
@@ -182,7 +165,7 @@ jobs:
           path: |
             ${{ steps.setup.outputs.cache-dir }}/pic/runtime-*
             ${{ steps.setup.outputs.cache-dir }}/pic/vcpkg-archives
-          key: ${{ steps.pic-key.outputs.key }}
+          key: ${{ steps.setup.outputs.pic-key }}
       - name: tools/lx test capi-consumer --preset ${{ matrix.preset }}
         run: tools/lx test capi-consumer --preset "$PRESET"
       - name: Save ccache (Linux)
@@ -196,7 +179,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.setup-macos.outputs.ccache-dir }}
-          key: ccache-dist-macos-15-${{ steps.setup-macos.outputs.image-key }}-${{ github.sha }}
+          key: ${{ steps.setup-macos.outputs.ccache-key }}-${{ github.sha }}
       - name: Logs
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

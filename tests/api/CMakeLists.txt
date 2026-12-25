@@ -5,4 +5,4 @@ luxir_lib_add_suite(api ${_api_tests})
 target_link_libraries(luxir_lib_api_tests PRIVATE luxir_lib::luxir_lib)
 # tests/api/internal also covers the C ABI's C++ internals (src/c).
 target_link_libraries(luxir_lib_api_tests PRIVATE luxir_lib_c)
-target_include_directories(luxir_lib_api_tests PRIVATE "${LUXIR_LIB_ROOT}/src/c" "${CMAKE_BINARY_DIR}/luxir_c")
+target_include_directories(luxir_lib_api_tests PRIVATE "${LUXIR_LIB_ROOT}/src/c")

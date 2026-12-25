@@ -13,6 +13,9 @@ if(NOT LUXIR_LIB_HOOKED)
     "-DCMAKE_PROJECT_INCLUDE=${CMAKE_CURRENT_LIST_DIR}/cmake/LuxirLibHook.cmake")
 endif()
 
+luxir_lib_read_pin(VERSION LUXIR_LIB_VERSION)
+luxir_lib_read_pin(COMMIT LUXIR_LIB_UPSTREAM_COMMIT)
+
 # --- engine: upstream's own luxir_lib target, minus the transports, plus shims ---
 luxir_lib_carve(luxir_lib "${CMAKE_CURRENT_LIST_DIR}/sync/exclude-src.txt")
 target_sources(luxir_lib PRIVATE "${CMAKE_CURRENT_LIST_DIR}/shims/ReplicationFollower.cpp")
@@ -22,8 +25,10 @@ target_link_libraries(luxir_lib_engine INTERFACE luxir_lib luxir_plugins)
 
 include("${CMAKE_CURRENT_LIST_DIR}/src/CMakeLists.txt")
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/LuxirInstall.cmake")
-include("${CMAKE_CURRENT_LIST_DIR}/cmake/LuxirCArchive.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/src/c/CMakeLists.txt")
+if(NOT LUXIR_JEMALLOC)
+  include("${CMAKE_CURRENT_LIST_DIR}/cmake/LuxirCArchive.cmake")
+endif()
 
 if(LUXIR_LIB_TESTS)
   include("${CMAKE_CURRENT_LIST_DIR}/examples/CMakeLists.txt")

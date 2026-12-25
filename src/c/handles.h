@@ -21,15 +21,12 @@ struct Query;
 }  // namespace luxir
 
 struct luxir_index {
-  luxir_reader in;
   std::shared_ptr<luxir::IndexReader> reader;
-  std::string rowKey, schemaJson, engineVersion;
-  uint64_t numDocs = 0;
+  std::string rowKey, schemaJson;
 };
 
 struct luxir_query {
-  std::string json;  // what wire's views point into
-  std::pmr::monotonic_buffer_resource mr;
+  std::pmr::monotonic_buffer_resource mr;  // holds wire and what its views point into
   luxir::api::Query* wire = nullptr;
   bool splits = false, counts = false, expands = false, knn = false;
 };

@@ -4,8 +4,6 @@
 
 #include <luxir_lib/luxir.h>
 
-#include <exception>
-#include <new>
 #include <string>
 #include <utility>
 
@@ -17,30 +15,27 @@ struct Error {
   std::string message;
 };
 
-// Records the calling thread's error and returns code.
-int fail(int code, std::string message);
+// Call inside a catch block: the in-flight exception as the caller will see it.
+Error currentError();
+// Records the calling thread's error and returns its code.
+int fail(Error error);
 // Clears the calling thread's error (LUXIR_OK, "").
 void clearError();
-// Once per process: the engine's log (spdlog's default logger, stdout at info) goes to
-// stderr at warn and above, so a host's stdout carries only what the host writes.
-void quietLog() noexcept;
+// What every luxir_* call needs of its process and thread: the engine's log (spdlog's
+// default logger, stdout at info) on stderr at warn and above, so a host's stdout carries
+// only what the host writes, and OpenMP (Faiss) kept to the calling thread.
+void enterEngine() noexcept;
 
 // Runs body (returning a status); exceptions become error codes. LUXIR_OK clears the error.
 template <class F>
 int guard(F&& body) noexcept {
   try {
-    quietLog();
+    enterEngine();
     int rc = std::forward<F>(body)();
     if (rc == LUXIR_OK || rc == LUXIR_NO_DATA) clearError();
     return rc;
-  } catch (const Error& e) {
-    return fail(e.code, e.message);
-  } catch (const std::bad_alloc&) {
-    return fail(LUXIR_E_OUT_OF_MEMORY, "out of memory");
-  } catch (const std::exception& e) {
-    return fail(LUXIR_E_INTERNAL, e.what());
   } catch (...) {
-    return fail(LUXIR_E_INTERNAL, "unknown exception");
+    return fail(currentError());
   }
 }
 
@@ -59,10 +54,6 @@ T* guardPtr(F&& body) noexcept {
 template <class P>
 void requireArg(const P* p, const char* what) {
   if (p == nullptr) throw Error{LUXIR_E_INVALID_ARGUMENT, std::string(what) + " is NULL"};
-}
-
-[[noreturn]] inline void notImplemented(const char* fn) {
-  throw Error{LUXIR_E_INTERNAL, std::string(fn) + ": not implemented"};
 }
 
 }  // namespace luxir_c

@@ -39,12 +39,14 @@ class NodeFreeWriter {
   // helpers use, which itself runs its functor in an arena of its own.
   std::mutex finishMutex;
   std::condition_variable finishStarted;
-  bool finishOpen = false;   // a finish holds an arena slot, or none will run any more
-  bool finishEnded = false;  // finishDone released
+  enum class FinishState {
+    PENDING,
+    RUNNING,  // finish holds an arena slot
+    ENDED,    // finishDone released: finish returned or threw, or none will run
+  } finishState = FinishState::PENDING;
   oneapi::tbb::detail::d1::wait_context finishDone{1};
 
-  void run(const luxir::api::UpdateRequest& request);
-  void openFinish();
+  void advanceFinish(FinishState to);  // never back
 
 public:
   // schemaJson: upstream's schema format ({"fields":{...}}). tempDir empty: RAM.
@@ -60,10 +62,10 @@ public:
   // Commits one segment with every auxiliary index (vector overlays) built; once.
   void finish();
   // Runs the arena's tasks until finish has committed (flushes and merges are tasks), or
-  // returns at once once cancelFinish was called. Waits for finish to take its slot first.
+  // returns at once after endFinish. Waits for finish to take its slot first.
   void assist();
-  // No finish will run (no data, or an add failed): releases assisting threads.
-  void cancelFinish();
+  // Releases assisting threads: finish is over, or none will run (no data, or an add failed).
+  void endFinish() { advanceFinish(FinishState::ENDED); }
   luxir::Directory& dir() { return *directory; }
   std::shared_ptr<const luxir::CommitSnapshot> snapshot();
 };

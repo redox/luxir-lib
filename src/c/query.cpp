@@ -1,13 +1,8 @@
 // luxir_query_*: upstream's JSON queries, decoded once and checked against a schema.
-#include <omp.h>
-
-#include <memory_resource>
-
 #include "handles.h"
-#include "internal.h"
 #include "query_hints.h"
+#include "wire.h"
 
-#include "luxir/api/build.h"
 #include "luxir/query/ParseContext.h"
 #include "luxir/query/ProtobufQueryParser.h"
 #include "luxir/query/Query.h"
@@ -46,34 +41,13 @@ luxir::api::Query withSearchWidth(const luxir::api::Query& wire, uint32_t efSear
 
 }  // namespace luxir_c
 
-namespace {
-
-std::shared_ptr<luxir::Schema> parseSchema(const char* json) {
-  std::pmr::monotonic_buffer_resource mr;
-  auto* def = luxir::api::build::allocMessage<luxir::api::SchemaDef>(mr);
-  std::string error;
-  if (!luxir::api::read_json(*def, luxir::api::build::arenaStr(mr, json), mr, &error))
-    throw Error{LUXIR_E_INVALID_QUERY, "schema_json: " + error};
-  try {
-    return luxir::Schema::fromProto(*def);
-  } catch (const std::exception& e) {
-    throw Error{LUXIR_E_INVALID_QUERY, std::string("schema_json: ") + e.what()};
-  }
-}
-
-}  // namespace
-
 extern "C" luxir_query* luxir_query_prepare(const char* schema_json, const char* query_json, size_t length) {
   return guardPtr<luxir_query>([&] {
-    omp_set_num_threads(1);
     requireArg(schema_json, "schema_json");
     requireArg(query_json, "query_json");
-    auto schema = parseSchema(schema_json);
+    auto schema = loadSchema(schema_json, LUXIR_E_INVALID_QUERY, "schema_json");
     auto q = std::make_unique<luxir_query>();
-    q->json.assign(query_json, length);
-    q->wire = luxir::api::build::allocMessage<luxir::api::Query>(q->mr);
-    std::string error;
-    if (!luxir::api::read_json(*q->wire, q->json, q->mr, &error)) throw Error{LUXIR_E_INVALID_QUERY, "query: " + error};
+    q->wire = parseJson<luxir::api::Query>({query_json, length}, q->mr, LUXIR_E_INVALID_QUERY, "query");
     luxir::MemPool pool;
     google::protobuf::Arena arena;
     auto* lowered = lowerQuery(*q->wire, *schema, nullptr, pool, arena);

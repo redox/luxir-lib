@@ -88,14 +88,11 @@ std::vector<std::string> Engine::collections() const {
   return names;
 }
 
+// A live Engine always has its node: only ~Engine closes it.
 struct EngineAccess {
-  static EngineState& state(Engine& e) { return *e.state_; }
+  static luxir::LuxirNode& node(Engine& e) { return *e.state_->node; }
 };
 
-luxir::LuxirNode& advanced::node(Engine& engine) {
-  auto& state = EngineAccess::state(engine);
-  if (!state.node) throw Error(ErrorKind::UNAVAILABLE, "engine_closed", "the luxir_lib::Engine was destroyed");
-  return *state.node;
-}
+luxir::LuxirNode& advanced::node(Engine& engine) { return EngineAccess::node(engine); }
 
 }  // namespace luxir_lib

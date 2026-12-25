@@ -1,29 +1,41 @@
-// splitsByDocRange, countsWithoutPostings (query_hints.h).
+// splitsByDocRange, expandsTerms, countsWithoutPostings (query_hints.h).
 #include "query_hints.h"
+
+#include <algorithm>
 
 #include "luxir/api/luxir_types.hpp"
 #include "luxir/query/Query.h"
 
 namespace luxir_c {
+namespace {
+
+using namespace luxir::api;
+
+// Queries whose terms come from a walk of the term dictionary.
+template <class T>
+constexpr bool walksDictionary = std::is_same_v<T, PrefixQuery> || std::is_same_v<T, WildcardQuery> ||
+                                 std::is_same_v<T, RegexQuery> || std::is_same_v<T, FuzzyQuery>;
+
+template <class F>
+bool allClauses(const BooleanQuery& query, const F& test) {
+  for (auto list : {query.required, query.optional, query.filter, query.prohibited})
+    if (!std::all_of(list.begin(), list.end(), test)) return false;
+  return true;
+}
+
+}  // namespace
 
 bool splitsByDocRange(const luxir::api::Query& wire) {
-  using namespace luxir::api;
   return std::visit(
       [](const auto& arm) -> bool {
         using T = std::decay_t<decltype(arm)>;
         if constexpr (std::is_same_v<T, Match> || std::is_same_v<T, PhraseQuery> ||
-                      std::is_same_v<T, MatchPhrasePrefixQuery> || std::is_same_v<T, bool>) {
-          return true;
-        } else if constexpr (std::is_same_v<T, PrefixQuery> || std::is_same_v<T, WildcardQuery> ||
-                             std::is_same_v<T, RegexQuery> || std::is_same_v<T, FuzzyQuery>) {
-          // Their term expansion is per segment, not per doc: each split repeats the
-          // dictionary scan and divides the match walk.
+                      std::is_same_v<T, MatchPhrasePrefixQuery> || std::is_same_v<T, bool> || walksDictionary<T>) {
+          // Term expansion is per segment, not per doc: each split repeats the dictionary
+          // walk and divides the match walk.
           return true;
         } else if constexpr (std::is_same_v<T, BooleanQuery>) {
-          for (auto list : {arm.required, arm.optional, arm.filter, arm.prohibited})
-            for (const auto& clause : list)
-              if (!splitsByDocRange(clause)) return false;
-          return true;
+          return allClauses(arm, splitsByDocRange);
         } else {
           return false;
         }
@@ -33,21 +45,16 @@ bool splitsByDocRange(const luxir::api::Query& wire) {
 
 bool expandsTerms(const luxir::api::Query& wire,
                   const std::function<const luxir::Query*(const luxir::api::Query&)>& lowerLeaf) {
-  using namespace luxir::api;
   return std::visit(
       [&](const auto& arm) -> bool {
         using T = std::decay_t<decltype(arm)>;
-        if constexpr (std::is_same_v<T, PrefixQuery> || std::is_same_v<T, WildcardQuery> ||
-                      std::is_same_v<T, RegexQuery> || std::is_same_v<T, FuzzyQuery>) {
+        if constexpr (walksDictionary<T>) {
           return true;
         } else if constexpr (std::is_same_v<T, Match>) {
           // Several words lower to a boolean of per-word queries: read the flags instead.
           return arm.case_insensitive || arm.fuzziness.has_value();
         } else if constexpr (std::is_same_v<T, BooleanQuery>) {
-          for (auto list : {arm.required, arm.optional, arm.filter, arm.prohibited})
-            for (const auto& clause : list)
-              if (expandsTerms(clause, lowerLeaf)) return true;
-          return false;
+          return !allClauses(arm, [&](const auto& clause) { return !expandsTerms(clause, lowerLeaf); });
         } else {
           const luxir::Query* lowered = lowerLeaf(wire);
           if (lowered == nullptr) return false;
