@@ -19,19 +19,22 @@ keep > exclude + shim > header shadow > patch (patch budget: 0, `sync/upstream.e
 |---|---|
 | `upstream/` | luxir at the pin in `sync/upstream.env` (never edited) |
 | `include/luxir_lib/`, `src/` | the public API (`Engine`, `Collection`, `Error`) and its implementation |
+| `include/luxir_lib/luxir.h`, `src/c/` | the C ABI: one index file built from Arrow, searched through callbacks ([docs/c-abi.md](docs/c-abi.md)) |
 | `shims/` | replacements for excluded upstream sources (`shims/README.md`) |
 | `cmake/` | the hook that injects luxir-lib into upstream's CMake, carving, stubs, packaging |
 | `sync/` | pin, exclusion lists, dropped deps, flaky tests, coverage backlog |
-| `tests/api`, `tests/golden`, `tests/parity` | test suites ([docs/testing.md](docs/testing.md)) |
+| `tests/api`, `tests/golden`, `tests/parity`, `tests/capi` | test suites ([docs/testing.md](docs/testing.md)) |
 | `examples/` | `basic` (in-tree) and `vcpkg-consumer` (against the installed package) |
 | `vcpkg/ports/` | luxir-lib's vcpkg port plus byte-identical copies of upstream's overlay ports |
-| `tools/lx` | the task runner; `tools/drift`, `tools/sync` its Python helpers |
+| `tools/lx` | the task runner; `tools/drift`, `tools/sync`, `tools/prelink`, `tools/pic` its helpers |
 | `docs/` | [architecture](docs/architecture.md), [testing](docs/testing.md), [upstream sync](docs/upstream-sync.md) |
 
 ## Commands
 
 Everything goes through `tools/lx` (`tools/lx help`). Builds and tests run inside
 upstream's dev image (Docker, GCC 16); `tools/lx check` and `tools/lx sync status` run on the host.
+On a Mac, the `macos-dist` preset builds natively (Homebrew GCC 16, vcpkg at
+`LX_VCPKG_ROOT`, `~/vcpkg` or `/opt/vcpkg`, set up by `tools/lx setup`).
 
 | Command | Use |
 |---|---|
@@ -42,6 +45,10 @@ upstream's dev image (Docker, GCC 16); `tools/lx check` and `tools/lx sync statu
 | `tools/lx test examples` | builds and runs `examples/basic` |
 | `tools/lx test parity` | upstream's own engine tests on our build (~15 min) |
 | `tools/lx test install` | installs the package and builds the consumer against it |
+| `tools/lx test capi` | the C ABI suite (`tests/capi`, plain C; an argument filters by test name) |
+| `tools/lx test capi-consumer` | prelinks `libluxir_c.a`, installs it, links the C suite, a C++ host and a dlopen()ed library with clang |
+| `tools/lx dist [dist\|macos-dist]` | capi-consumer, then the release tarball and its SHA-256 |
+| `tools/lx setup` | on a Mac: the Homebrew and vcpkg dependencies for `macos-dist` |
 | `tools/lx test all` | every suite |
 | `tools/lx sync status` / `tools/lx sync report` / `tools/lx sync bump REF` | upstream drift |
 | `tools/lx shell [cmd]` | a shell or command inside the dev image |
@@ -66,6 +73,10 @@ read `build/<preset>.log` with `grep`, never whole.
   `sync/exclude-tests.txt`, with `tests/parity/support/ParityMain.cpp` (generated) as main.
 - The package (`find_package(luxir_lib)`) is one merged static archive plus a generated
   config; it never links jemalloc, so it never replaces the host's allocator.
+- The C ABI (`luxir.h`, `src/c/`) drives upstream's writer and readers without a node.
+  `libluxir_c.a` prelinks it with the engine and GCC's runtime into one object whose
+  only globals are the header's functions (`cmake/LuxirCArchive.cmake`,
+  `tools/prelink`); `find_package(luxir_c)` gives `luxir_lib::c`.
 
 Details and rationale: [docs/architecture.md](docs/architecture.md).
 
@@ -89,6 +100,9 @@ and then:
   changes under `src/` or `include/`;
 - `tools/lx test parity` passes for changes to the carve, shims, hook or a pin move;
 - `tools/lx test install` passes for changes to `cmake/`, packaging or dependencies;
+- `tools/lx test capi` (and `--preset asan`) passes for changes under `src/c/` or to
+  `luxir.h`, and `tools/lx test capi-consumer` for changes to `cmake/`, `tools/prelink`,
+  `tools/pic` or packaging;
 - `sync/coverage.md` reflects any capability the change exposes.
 
 ## Conventions

@@ -81,6 +81,27 @@ that throws `UNAVAILABLE` instead of crashing (`src/internal.h`, `EngineState`).
 The vcpkg port (`vcpkg/ports/luxir-lib`) builds the same way; upstream's overlay ports
 are copied next to it so a consumer needs one overlay directory.
 
+## The C ABI
+
+`include/luxir_lib/luxir.h` is a second, smaller surface for hosts that cannot take the
+engine's C++: one immutable index file, built from Arrow batches and read through a
+callback ([c-abi.md](c-abi.md) is the consumer's guide). It runs without a `LuxirNode`:
+
+- `src/c/node_free_writer.cpp` drives upstream's `IndexWriter` on the caller's thread;
+  `bundle.cpp` packs the committed files into one file (components, then a footer with
+  the engine version, schema, row-key name and component table) and opens it through
+  `bundle_directory.cpp`, a `Directory` whose reads call `luxir_reader.read` inline;
+- `query.cpp` parses upstream's JSON query and lowers it once; `search.cpp` creates the
+  weight and scorers per segment and collects top-scored or doc-order hits
+  (`collectors.cpp`), reading row keys and columns from column storage;
+- every entry point catches every exception into the per-thread error (`internal.h`).
+
+`libluxir_c.a` is built by `luxir_lib_prelink` (`cmake/LuxirCArchive.cmake`): the link
+line of `luxir_lib_c` with the engine, every dependency archive and GCC's runtime goes
+through `ld -r`, and every symbol but `luxir_*` becomes local (`tools/prelink`). On Linux
+the inputs are PIC rebuilds of the runtime and dependencies (`tools/pic`), so the archive
+links into shared libraries.
+
 ## Sync
 
 The pin, the exclusion lists, dropped dependencies and flaky tests live in `sync/`.

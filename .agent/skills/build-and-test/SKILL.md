@@ -17,6 +17,11 @@ tools/lx test golden                # data-driven cases (tests/golden/README.md)
 tools/lx test examples              # examples/basic must print "found: 2"
 tools/lx test parity                # upstream's engine tests (~15 min), sharding: --shard 2/4
 tools/lx test install               # package preset -> install -> build examples/vcpkg-consumer
+tools/lx test capi                  # the C ABI suite (tests/capi), plain C
+tools/lx test capi -- test_search   # only the tests whose name contains test_search
+tools/lx test capi --preset asan    # same suite under AddressSanitizer
+tools/lx test capi-consumer         # prelinked libluxir_c.a, installed, linked by clang
+tools/lx dist                       # capi-consumer, then the release tarball + SHA-256
 tools/lx test all                   # all of the above
 tools/lx shell                      # a shell in the dev image (build/<preset>/bin/...)
 ```
@@ -24,7 +29,14 @@ tools/lx shell                      # a shell in the dev image (build/<preset>/b
 Presets map to upstream's container presets: `dev` = container-debug, `release` =
 container-release, `asan` = container-asan, `package` = container-debug with
 `LUXIR_LIB_TESTS=OFF LUXIR_JEMALLOC=OFF` (what the vcpkg port builds). Each has its own
-build directory `build/<preset>/` and log `build/<preset>.log`.
+build directory `build/<preset>/` and log `build/<preset>.log`. `dist` is the release
+build for the C archive (PIC runtime and dependencies from `tools/pic`, cached under the
+luxir-lib cache dir; the first run takes hours).
+
+On a Mac, `macos-dist` builds natively instead of in the image: `tools/lx setup` once
+(Homebrew GCC 16, vcpkg at `LX_VCPKG_ROOT`, `~/vcpkg` or `/opt/vcpkg` on upstream's
+baseline), then `tools/lx test capi-consumer --preset macos-dist` or
+`tools/lx dist macos-dist`.
 
 ## Timing
 
@@ -43,6 +55,11 @@ build directory `build/<preset>/` and log `build/<preset>.log`.
   needs a transport and belongs in `sync/exclude-tests.txt`. In the engine itself: an
   excluded source is still referenced, see [upstream-coupling](../upstream-coupling/SKILL.md).
 - A gtest failure prints the assertion; rerun just that test with `-- --gtest_filter=...`.
+- A capi failure prints `file:line: condition` under `FAILED <test>`; rerun it with
+  `tools/lx test capi -- <test>`. `capi-consumer` judges by its last line,
+  `lx: test capi-consumer OK`; its logs are in `build/capi-consumer/`.
+- `check_archive` failures name a global symbol other than `luxir_*`: something linked
+  into `luxir_lib_c` escaped localization (see `tools/prelink`).
 - ASan reports: a leak in a third-party frame on exiting threads can be suppressed in
   `tests/sanitizers/lsan.supp` with the reason; anything in `src/`, `shims/` or upstream
   code is a real bug.
@@ -53,5 +70,7 @@ build directory `build/<preset>/` and log `build/<preset>.log`.
   through except `LUXIR_LIB_GOLDEN_UPDATE`, `LUXIR_LIB_GOLDEN_DIR` and `GTEST_FILTER`.
 - The dev image is pinned by `DEV_IMAGE_KEY` in `sync/upstream.env`; `tools/lx image pull`
   after a pin move.
+- Never edit `tools/lx` while a `tools/lx` command runs: bash reads the script as it
+  goes, and the running command fails with a syntax error.
 - On Apple silicon Docker, `-march=native` does not assemble; the hook strips it from host
   build tools automatically (status line `-march=native does not assemble here`).

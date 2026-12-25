@@ -1,0 +1,14 @@
+# luxir_c: the C ABI of luxir-lib as one static archive (include/luxir_lib/luxir.h).
+#   find_package(luxir_c REQUIRED)
+#   target_link_libraries(app PRIVATE luxir_lib::c)
+# The archive carries the engine, its dependencies and its C++ runtime with every symbol
+# but the header's functions local, so it links from C, C++ or Rust with any compiler.
+get_filename_component(_luxir_c_root "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+if(NOT TARGET luxir_lib::c)
+  add_library(luxir_lib::c STATIC IMPORTED)
+  set_target_properties(luxir_lib::c PROPERTIES
+    IMPORTED_LOCATION "${_luxir_c_root}/lib/@LUXIR_C_ARCHIVE_NAME@"
+    INTERFACE_INCLUDE_DIRECTORIES "${_luxir_c_root}/include"
+    INTERFACE_LINK_LIBRARIES "@LUXIR_C_SYSTEM_LIBS@")
+endif()
+unset(_luxir_c_root)

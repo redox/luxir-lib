@@ -1,0 +1,56 @@
+name: luxir-lib macOS setup
+description: >-
+  The native toolchain upstream's macos-release preset expects: Homebrew GCC, CMake,
+  Ninja and ccache, and vcpkg at /opt/vcpkg on upstream's baseline with a restored
+  binary cache; then tools/lx setup installs the Release dependencies.
+outputs:
+  image-key:
+    description: DEV_IMAGE_KEY from sync/upstream.env (keys the ccache like the Linux jobs)
+    value: ${{ steps.env.outputs.key }}
+  ccache-dir:
+    description: CCACHE_DIR used by the build
+    value: ${{ steps.env.outputs.ccache-dir }}
+  vcpkg-cache-hit:
+    description: '"true" when the vcpkg binary cache was restored for this exact dependency set'
+    value: ${{ steps.vcpkg-cache.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Read the pin
+      id: env
+      shell: bash
+      run: |
+        echo "key=$(sed -n 's/^DEV_IMAGE_KEY=//p' sync/upstream.env)" >> "$GITHUB_OUTPUT"
+        echo "ccache-dir=$HOME/.cache/ccache-dist" >> "$GITHUB_OUTPUT"
+        echo "CCACHE_DIR=$HOME/.cache/ccache-dist" >> "$GITHUB_ENV"
+        echo "VCPKG_BINARY_SOURCES=clear;files,$HOME/.cache/vcpkg/archives,readwrite" >> "$GITHUB_ENV"
+        mkdir -p "$HOME/.cache/vcpkg/archives"
+    - name: Homebrew toolchain
+      shell: bash
+      run: |
+        brew install gcc cmake ninja ccache pkg-config
+        gcc-16 --version | head -1
+    - name: vcpkg at upstream's baseline
+      shell: bash
+      run: |
+        rev=$(python3 -c 'import json; print(json.load(open("upstream/deps/vcpkg.json"))["builtin-baseline"])')
+        sudo git clone --quiet https://github.com/microsoft/vcpkg.git /opt/vcpkg
+        sudo chown -R "$(id -un):$(id -gn)" /opt/vcpkg
+        git -C /opt/vcpkg checkout --quiet --detach "$rev"
+        /opt/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+    - name: Restore the vcpkg binary cache
+      id: vcpkg-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.cache/vcpkg/archives
+        key: vcpkg-macos-${{ hashFiles('upstream/deps/vcpkg.json', 'upstream/deps/triplets/**', 'upstream/deps/ports/**') }}
+        restore-keys: vcpkg-macos-
+    - name: Restore ccache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.env.outputs.ccache-dir }}
+        key: ccache-dist-macos-15-${{ steps.env.outputs.key }}-${{ github.sha }}
+        restore-keys: ccache-dist-macos-15-${{ steps.env.outputs.key }}-
+    - name: tools/lx setup
+      shell: bash
+      run: tools/lx setup

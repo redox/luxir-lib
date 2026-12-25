@@ -10,6 +10,9 @@ skill. Sections follow `upstream/docs/features.md`. Status:
 - `missing`: needs new API (an operation the JSON bodies cannot express);
 - `out-of-scope`: needs a network transport or server process.
 
+Test names: `<Suite>.<name>` is a gtest test, `capi/<test>` an `LX_TEST` in `tests/capi`,
+`golden/<case>` a golden case; `tools/lx check` verifies that each exists.
+
 Upstream at the pin in `sync/upstream.env`; update rows during each sync.
 
 | Capability | Upstream ref (docs/features.md) | Status | Test |
@@ -53,3 +56,10 @@ Upstream at the pin in `sync/upstream.env`; update rows during each sync.
 | Replication (follower) | Operations | out-of-scope | `ShimTest.FollowerRefusesToStart` |
 | Memory budget (`max_ram_mb`) and worker threads | Operations | exposed | - |
 | Direct access to the upstream node | - | exposed (`advanced.h`, unstable; headers not installed) | - |
+| C ABI: build one index file from Arrow batches (schema derived, overrides, nulls, slices) | Indexing and ingest | exposed (`luxir.h`) | `capi/test_build_basic`, `capi/test_build_sliced_and_null_input`, `ArrowSchemaTest.MapsEveryType`, `ArrowSchemaTest.OverrideReplacesField` |
+| C ABI: build one index from several threads at once (`threads`, `luxir_builder_join`), final merge past the budget | Indexing and ingest | exposed (`luxir.h`) | `capi/test_build_concurrent_adds`, `capi/test_build_join_finish`, `capi/test_build_join_after_the_end`, `capi/test_build_final_merge_may_exceed_the_budget` |
+| C ABI: open an index file through a read callback (ranged, tail first) | Operations | exposed (`luxir.h`) | `capi/test_open_info`, `BundleTest.ReadsAreRanged`, `BundleTest.OpenReadsTailFirst`, `capi/test_search_read_failure_is_io_error` |
+| C ABI: search top-scored, in doc order, over a doc range, with columns | Search and ranking | exposed (`luxir.h`) | `capi/test_search_top_scored`, `capi/test_search_doc_order_first_n`, `capi/test_search_doc_range_scores_whole_segment`, `capi/test_search_columns`, `capi/test_search_constant_scoring_top_is_first_matches`, `capi/test_search_multi_term_splits_match_whole` |
+| C ABI: count matches | Search and ranking | exposed (`luxir.h`) | `capi/test_count_term_and_range` |
+| C ABI: query hints (splits by doc range, counts without postings, expands terms) | Search and ranking | exposed (`luxir.h`) | `QueryHintsTest.Splits`, `QueryHintsTest.CountsWithoutPostings`, `QueryHintsTest.ExpandsTerms`, `capi/test_query_hints_through_c` |
+| C ABI: kNN on vector columns (IVF, search width) | Vector search | exposed (`luxir.h`) | `capi/test_knn_top_k`, `capi/test_knn_small_index_exact`, `capi/test_knn_ef_search`, `KnnSearchWidthTest.EfSearchSetsNprobe` |

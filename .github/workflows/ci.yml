@@ -1,5 +1,11 @@
 # Every pull request and push to main: repository invariants, the public API, golden
-# cases and the example on the dev preset, and upstream's engine tests (sharded).
+# cases and the example on the dev preset, upstream's engine tests (sharded), and the
+# prelinked C archive built and linked from C on Linux x64 and macOS arm64.
+#
+# Caches are saved from every run, a pull request's included: GitHub scopes them to the
+# pull request, so they warm its next push and never reach main. A job that got as far as
+# its build saves the ccache even when it fails or is cancelled; prune-caches then keeps
+# the newest of each.
 name: ci
 
 on:
@@ -52,16 +58,17 @@ jobs:
         uses: ./.github/actions/setup
         with:
           preset: dev
-      - run: tools/lx build dev
+      - id: build
+        run: tools/lx build dev
       - run: tools/lx test api
       - run: tools/lx test golden
       - run: tools/lx test examples
       - name: Save ccache
-        if: always() && github.event_name == 'push'
+        if: always() && steps.build.outcome != 'skipped'
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.setup.outputs.cache-dir }}/ccache
-          key: ccache-dev-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+          key: ${{ steps.setup.outputs.ccache-key }}-${{ github.sha }}
       - name: Build log
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -90,12 +97,140 @@ jobs:
         with:
           preset: parity
       - name: tools/lx test parity --shard ${{ matrix.shard }}/2
+        id: build
         env:
           SHARD: ${{ matrix.shard }}
         run: tools/lx test parity --shard "$SHARD/2"
+      # Both shards save: they compile the same target, but their runners' CPUs, and so
+      # their keys, can differ. On the same key the second save only warns.
       - name: Save ccache
-        if: always() && github.event_name == 'push' && matrix.shard == 1
+        if: always() && steps.build.outcome != 'skipped'
         uses: actions/cache/save@v4
         with:
           path: ${{ steps.setup.outputs.cache-dir }}/ccache
-          key: ccache-parity-${{ steps.setup.outputs.image-key }}-${{ github.sha }}
+          key: ${{ steps.setup.outputs.ccache-key }}-${{ github.sha }}
+
+  # libluxir_c.a: the C ABI prelinked with the engine, installed, then consumed by clang:
+  # the whole C suite, a C++ host and a dlopen()ed library (tools/lx test capi-consumer).
+  c-archive:
+    needs: drift
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            preset: dist
+          - os: macos-15
+            preset: macos-dist
+    env:
+      PRESET: ${{ matrix.preset }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - id: setup
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/setup
+        with:
+          preset: dist
+      # The PIC GCC runtime and dependency builds (tools/pic) take hours cold; cache
+      # the runtime and vcpkg's binary archives, from which the dependencies reinstall.
+      - id: pic-key
+        if: runner.os == 'Linux'
+        env:
+          IMAGE_KEY: ${{ steps.setup.outputs.image-key }}
+        run: |
+          echo "key=pic-${RUNNER_ARCH}-$(python3 tools/pic/key.py runtime . "$IMAGE_KEY")-$(python3 tools/pic/key.py deps . "$IMAGE_KEY")" >> "$GITHUB_OUTPUT"
+      - id: pic-cache
+        if: runner.os == 'Linux'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ steps.setup.outputs.cache-dir }}/pic/runtime-*
+            ${{ steps.setup.outputs.cache-dir }}/pic/vcpkg-archives
+          key: ${{ steps.pic-key.outputs.key }}
+          restore-keys: pic-${{ runner.arch }}-
+      - id: setup-macos
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/setup-macos
+      # Once per dependency set, as soon as the dependencies (about an hour cold) are installed.
+      - name: Save the vcpkg binary cache
+        if: runner.os == 'macOS' && steps.setup-macos.outputs.vcpkg-cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: vcpkg-macos-${{ hashFiles('upstream/deps/vcpkg.json', 'upstream/deps/triplets/**', 'upstream/deps/ports/**') }}
+      - name: tools/lx build ${{ matrix.preset }}
+        id: build
+        run: tools/lx build "$PRESET" -- --target luxir_c_prelinked
+      # Only complete builds: a cache saved mid-build would be an exact hit forever after.
+      - id: pic-done
+        if: always() && runner.os == 'Linux' && steps.pic-cache.outputs.cache-hit != 'true'
+        env:
+          PIC: ${{ steps.setup.outputs.cache-dir }}/pic
+        run: |
+          shopt -s nullglob
+          runtime=("$PIC"/runtime-*/.done) deps=("$PIC"/deps-*/.done)
+          [[ ${#runtime[@]} -gt 0 && ${#deps[@]} -gt 0 ]] && echo "complete=true" >> "$GITHUB_OUTPUT" || true
+      - name: Save the PIC builds
+        if: always() && steps.pic-done.outputs.complete == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ steps.setup.outputs.cache-dir }}/pic/runtime-*
+            ${{ steps.setup.outputs.cache-dir }}/pic/vcpkg-archives
+          key: ${{ steps.pic-key.outputs.key }}
+      - name: tools/lx test capi-consumer --preset ${{ matrix.preset }}
+        run: tools/lx test capi-consumer --preset "$PRESET"
+      - name: Save ccache (Linux)
+        if: always() && steps.build.outcome != 'skipped' && runner.os == 'Linux'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.setup.outputs.cache-dir }}/ccache
+          key: ${{ steps.setup.outputs.ccache-key }}-${{ github.sha }}
+      - name: Save ccache (macOS)
+        if: always() && steps.build.outcome != 'skipped' && runner.os == 'macOS'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.setup-macos.outputs.ccache-dir }}
+          key: ccache-dist-macos-15-${{ steps.setup-macos.outputs.image-key }}-${{ github.sha }}
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: c-archive-${{ matrix.preset }}-logs
+          path: |
+            build/${{ matrix.preset }}.log
+            build/pic-*.log
+            build/setup.log
+            build/capi-consumer/*.log
+          if-no-files-found: ignore
+
+  # A superseded ccache is never restored again (restore-keys picks the newest), but it
+  # counts against the repository's 10 GB until evicted. Keeps the newest of each preset
+  # and CPU for this ref. The only job that may delete caches, so it checks out no code.
+  prune-caches:
+    needs: [build-test, parity, c-archive]
+    if: >-
+      !cancelled() && (github.event_name == 'push' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Delete superseded ccaches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+        run: |
+          gh cache list --ref "$REF" --key ccache- --limit 100 --json id,key,createdAt --jq '
+              group_by(.key | sub("-[0-9a-f]{40}$"; ""))[] | sort_by(.createdAt)[:-1][] | "\(.id) \(.key)"' |
+            while read -r id key; do
+              echo "deleting $key"
+              gh cache delete "$id" || echo "already gone: $key"
+            done

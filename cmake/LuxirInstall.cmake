@@ -40,6 +40,9 @@ set(_luxir_lib_dep_map
   "faiss=faiss CONFIG")
 # Link items that need no package: the toolchain provides them.
 set(_luxir_lib_toolchain_items stdc++exp)
+if(APPLE)
+  list(APPEND _luxir_lib_toolchain_items iconv)  # libiconv ships in the macOS SDK
+endif()
 
 luxir_lib_link_closure(luxir_lib_api _luxir_lib_internal _luxir_lib_external)
 

@@ -20,9 +20,17 @@ Usage: tools/lx <command> [args]
   check                     drift checks + tooling unit tests (no compiler, seconds)
   status                    pin, image, exclusion counts, configured build dirs
   build [preset] [-- args]  configure (if needed) and build; preset: dev (default), release, asan,
-                            package (no tests, no jemalloc: what the vcpkg port builds)
+                            package (no tests, no jemalloc: what the vcpkg port builds),
+                            dist (release, no tests, no jemalloc: what the C archive ships from),
+                            macos-dist (dist on this Mac, natively: the macOS C archive)
   test <suite> [--preset P] [--shard I/N] [-- gtest args]
-                            suites: api, golden, examples, parity, install, all
+                            suites: api, capi, golden, examples, parity, install, all,
+                            capi-consumer (libluxir_c.a, installed, consumed by clang:
+                            the C suite, a C++ host and dlopen; --preset macos-dist natively)
+  dist [dist|macos-dist]    capi-consumer, then build/<preset>/luxir-lib-c-<version>-<platform>.tar.gz
+                            and its .sha256 (default: this host's preset)
+  setup                     macOS: check the native toolchain and install the macos-dist dependencies
+  preset <name>             print the upstream preset and extra configure options for <name>
   shell [cmd...]            shell (or command) inside the upstream dev image
   image [pull]              print (or pull) the dev image for this machine
   sync status               how far the pin is behind upstream main
@@ -32,11 +40,31 @@ Usage: tools/lx <command> [args]
   help                      this text
 
 Build and test run inside the upstream dev image unless already inside one
-(LUXIR_LIB_IN_IMAGE=1 or /opt/vcpkg present). Logs go to build/<preset>.log.
+(LUXIR_LIB_IN_IMAGE=1 or, on Linux, /opt/vcpkg/installed present); macos-dist runs on
+the Mac itself, after tools/lx setup. Logs go to build/<preset>.log.
 HELP
 }
 
-in_image() { [[ ${LUXIR_LIB_IN_IMAGE:-} == 1 || -d /opt/vcpkg/installed ]]; }
+# The host OS (Linux, Darwin); LX_HOST_OS overrides it for tests.
+host_os() { echo "${LX_HOST_OS:-$(uname -s)}"; }
+
+# The Mac's vcpkg for macos-dist: LX_VCPKG_ROOT, else a clone at ~/vcpkg, else /opt/vcpkg
+# (upstream's presets name /opt/vcpkg; macos-dist passes this root's paths instead).
+vcpkg_root() {
+  if [[ -n ${LX_VCPKG_ROOT:-} ]]; then echo "$LX_VCPKG_ROOT"
+  elif [[ -e $HOME/vcpkg/.git ]]; then echo "$HOME/vcpkg"
+  else echo /opt/vcpkg; fi
+}
+
+# A Mac's native /opt/vcpkg (tools/lx setup) is not the dev image.
+in_image() { [[ ${LUXIR_LIB_IN_IMAGE:-} == 1 || ( $(host_os) == Linux && -d /opt/vcpkg/installed ) ]]; }
+
+# Presets built on the host, not in the dev image.
+native_preset() { [[ $1 == macos-dist ]]; }
+require_native() {
+  native_preset "$1" || return 0
+  [[ $(host_os) == Darwin ]] || { echo "lx: $1 runs on macOS (the Linux archive is dist)"; exit 1; }
+}
 
 image_arch() {
   case $(uname -m) in
@@ -48,8 +76,25 @@ image_arch() {
 
 image_ref() { echo "$DEV_IMAGE:$DEV_IMAGE_KEY-$(image_arch)"; }
 
+# The sources a build reads that a plain clone lacks: the submodules (upstream and its
+# own deps) and the ones upstream's deps/fetch_sources.sh clones (FastPFOR). Runs on the
+# host, which has the network and the git credentials. LX_FETCH_SOURCES=0 skips it
+# (offline, or tools/lx's own tests).
+ensure_sources() {
+  [[ ${LX_FETCH_SOURCES:-1} == 0 ]] && return 0
+  if [[ -z $(ls -A "$ROOT/upstream/deps/hpp-proto" 2>/dev/null) ]]; then
+    echo "lx: fetching submodules"
+    git -C "$ROOT" submodule update --init --recursive
+  fi
+  if [[ ! -d $ROOT/upstream/deps/FastPFOR/.git ]]; then
+    echo "lx: fetching upstream's pinned sources (deps/fetch_sources.sh)"
+    bash "$ROOT/upstream/deps/fetch_sources.sh" > /dev/null
+  fi
+}
+
 # Re-run this script inside the dev image, repo mounted at $CONTAINER_ROOT.
 run_in_image() {
+  ensure_sources
   local engine=${CONTAINER_ENGINE:-docker}
   local cache=${LUXIR_LIB_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/luxir-lib}
   mkdir -p "$cache/ccache" "$ROOT/build/home"
@@ -79,24 +124,65 @@ upstream_preset() {
     release) echo container-release ;;
     asan) echo container-asan ;;
     package) echo container-debug ;;
-    *) echo "lx: unknown preset '$1' (dev, release, asan, package)" >&2; exit 2 ;;
+    dist) echo container-release ;;
+    macos-dist) echo macos-release ;;
+    *) echo "lx: unknown preset '$1' (dev, release, asan, package, dist, macos-dist)" >&2; exit 2 ;;
   esac
 }
 
-# Extra configure options per preset. package: what the vcpkg port builds (no tests,
-# no jemalloc), so `lx test install` checks the installable package.
+# The dev image's dependency triplet (upstream .devcontainer/Dockerfile).
+container_triplet() {
+  if [[ -n ${LUXIR_CONTAINER_TRIPLET:-} ]]; then echo "$LUXIR_CONTAINER_TRIPLET"; return; fi
+  case $(image_arch) in amd64) echo x64-linux-luxir-v2 ;; arm64) echo arm64-linux-luxir-v8 ;; esac
+}
+
+# Position-independent inputs of the Linux dist build (tools/pic), under the cache
+# mount the dev image sees (run_in_image), keyed by what they are built from.
+PIC_ROOT=/luxir-lib-cache/pic
+pic_dir() { echo "$PIC_ROOT/$1-$(image_arch)-$(python3 "$ROOT/tools/pic/key.py" "$1" "$ROOT" "$DEV_IMAGE_KEY")"; }
+
+# Builds what is missing (a cold build takes hours; then cached in LUXIR_LIB_CACHE_DIR).
+ensure_pic() {
+  local kind dir log
+  for kind in runtime deps; do
+    dir=$(pic_dir "$kind"); log="$ROOT/build/pic-$kind.log"
+    [[ -f $dir/.done ]] && continue
+    echo "lx: building PIC $kind into $dir (log: build/pic-$kind.log)"
+    "$ROOT/tools/pic/$kind.sh" "$dir" > "$log" 2>&1 || { tail -40 "$log"; echo "lx: PIC $kind build failed"; exit 1; }
+  done
+}
+
+# Extra configure options per preset, one per line. package: what the vcpkg port
+# builds (no tests, no jemalloc), so `lx test install` checks the installable package.
+# dist: what the C archive ships from; -g1 (upstream's base-release level) instead of
+# container-release's -g, which needs more than 12 GB for some translation units.
 preset_args() {
   case $1 in
-    package) echo "-DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF" ;;
+    package) printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF ;;
+    macos-dist) printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF \
+      "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized" \
+      "-DCMAKE_TOOLCHAIN_FILE=$(vcpkg_root)/scripts/buildsystems/vcpkg.cmake" \
+      "-DVCPKG_INSTALLED_DIR=$(vcpkg_root)/installed-native-release" ;;
+    dist)
+      printf '%s\n' -DLUXIR_LIB_TESTS=OFF -DLUXIR_JEMALLOC=OFF \
+        "-DCMAKE_CXX_FLAGS_RELEASE=-O3 -g1 -DNDEBUG -ftrivial-auto-var-init=uninitialized"
+      # Linux: PIE executables and shared libraries link the archive, so every input is PIC.
+      if [[ $(host_os) == Linux ]]; then
+        printf '%s\n' -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+          "-DVCPKG_INSTALLED_DIR=$(pic_dir deps)/installed" \
+          "-DVCPKG_TARGET_TRIPLET=$(container_triplet)-pic" "-DVCPKG_HOST_TRIPLET=$(container_triplet)-pic" \
+          "-DLUXIR_LIB_PIC_RUNTIME=$(pic_dir runtime)"
+      fi ;;
   esac
 }
 
 # Configure upstream's top-level CMake with the luxir-lib hook (cmake/LuxirLibHook.cmake).
 configure() {
-  local preset=$1; shift
+  local preset=$1 extra=() arg; shift
+  while IFS= read -r arg; do [[ -n $arg ]] && extra+=("$arg"); done < <(preset_args "$preset")
   cmake -S "$ROOT/upstream" --preset "$(upstream_preset "$preset")" -B "$(preset_dir "$preset")" \
     -DCMAKE_PROJECT_INCLUDE="$ROOT/cmake/LuxirLibHook.cmake" \
-    -DLUXIR_CCACHE_RELATIVE_PATHS=OFF $(preset_args "$preset") "$@"
+    -DLUXIR_CCACHE_RELATIVE_PATHS=OFF ${extra[@]+"${extra[@]}"} "$@"
 }
 
 # Build the package preset, install it into a prefix, then build and run
@@ -119,17 +205,120 @@ test_install() {
   echo "$out" | grep -E '^found: ' ; echo "lx: test install OK"
 }
 
+# The C consumer image (tools/capi-image): clang and a stock libstdc++, nothing of GCC 16.
+capi_image_ref() {
+  echo "luxir-lib-capi:$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()[:12])' \
+    "$ROOT/tools/capi-image/Dockerfile")"
+}
+
+in_capi_image() { [[ ${LUXIR_LIB_IN_CAPI_IMAGE:-} == 1 ]]; }
+
+# Run a command inside the capi image (built on first use), repo mounted like run_in_image.
+run_in_capi_image() {
+  local engine=${CONTAINER_ENGINE:-docker} ref; ref=$(capi_image_ref)
+  if ! "$engine" image inspect "$ref" >/dev/null 2>&1; then
+    "$engine" build -q -t "$ref" "$ROOT/tools/capi-image" >/dev/null || { echo "lx: building $ref failed"; exit 1; }
+  fi
+  "$engine" run --rm --init -i --user "$(id -u):$(id -g)" \
+    --mount "type=bind,source=$ROOT,target=$CONTAINER_ROOT" --workdir "$CONTAINER_ROOT" \
+    --env HOME="$CONTAINER_ROOT/build/home" --env LUXIR_LIB_IN_CAPI_IMAGE=1 "$ref" "$@"
+}
+
+# Configure, build and run (ctest) the C consumer project against an installed luxir_c
+# stage with clang, then check the archive's global symbols against the header.
+consumer_test() {
+  local name=$1 src=$2 stage=$3 header=$4 out log
+  out="$ROOT/build/capi-consumer/$name"; log="$ROOT/build/capi-consumer/$name.log"
+  rm -rf "$out"; mkdir -p "$out"
+  [[ -f $stage/lib/libluxir_c.a ]] || { echo "lx: $stage/lib/libluxir_c.a missing (install component luxir_c first)"; exit 1; }
+  cmake -S "$src" -B "$out" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang \
+    -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_PREFIX_PATH="$stage" > "$log" 2>&1 \
+    || { tail -40 "$log"; echo "lx: $name consumer configure failed"; exit 1; }
+  # One link at a time: each pulls in the whole engine (hundreds of MB of objects).
+  cmake --build "$out" -j 1 >> "$log" 2>&1 \
+    || { grep -n -m 40 -E "error|undefined" "$log"; echo "lx: $name consumer link failed (full log: ${log#"$ROOT"/})"; exit 1; }
+  ctest --test-dir "$out" --output-on-failure -V >> "$log" 2>&1 \
+    || { grep -E "Test +#|capi|FAILED|Failed|\*\*\*" "$log" | tail -40; echo "lx: $name consumer tests failed (full log: ${log#"$ROOT"/})"; exit 1; }
+  grep -E "^[0-9]+: (capi|capi_host_cpp|capi_dlopen)[: ]|tests passed" "$log" | sed 's/^[0-9]*: //'
+  python3 "$ROOT/tools/prelink/check_archive.py" --header "$header" "$stage/lib/libluxir_c.a"
+}
+
+# The installed C archive, consumed by a clang C project (tools/lx test capi-consumer).
+test_capi_consumer() {
+  local preset=$1
+  [[ $preset == dist || $preset == macos-dist ]] || preset=dist
+  "$ROOT/tools/lx" build "$preset" -- --target luxir_c_prelinked
+  local dir stage; dir=$(preset_dir "$preset"); stage="$dir/stage"
+  if native_preset "$preset" || in_image; then
+    rm -rf "$stage"; cmake --install "$dir" --component luxir_c --prefix "$stage" > /dev/null
+  else
+    # A subshell: run_in_image ends in exec.
+    ( run_in_image bash -c "rm -rf '${stage#"$ROOT"/}' && cmake --install '${dir#"$ROOT"/}' --component luxir_c --prefix '${stage#"$ROOT"/}' > /dev/null" ) \
+      || { echo "lx: installing component luxir_c failed"; exit 1; }
+  fi
+  local args=(capi "$ROOT/tests/capi/consumer" "$stage" "$ROOT/include/luxir_lib/luxir.h")
+  if [[ $preset == macos-dist ]]; then
+    consumer_test "${args[@]}"  # the Mac's own clang and Accelerate
+  elif in_capi_image; then
+    consumer_test "${args[@]}"
+  elif in_image; then
+    echo "lx: test capi-consumer links with clang in the capi image: run it from the host"; exit 1
+  else
+    run_in_capi_image tools/lx _consumer "${args[@]#"$ROOT"/}"
+  fi
+  echo "lx: test capi-consumer OK"
+}
+
+# What a failed vcpkg install says: its error lines, the tail of each failed port's
+# build log, then the end of the log (vcpkg ends with its manifest, not the error).
+setup_failure() {
+  local log=$1 port
+  grep -E "^error:|error: building|CMake Error|failed with|Could not|Failed to" "$log" | head -20
+  grep -A3 "See logs for more information" "$log" | grep -oE "/[^ ]+\.log" | sort -u | while read -r port; do
+    echo "--- $port"; tail -30 "$port" 2>/dev/null
+  done
+  echo "--- tail of $log"; tail -15 "$log"
+}
+
+# The release tarball of the installed C archive, after its consumer tests pass.
+cmd_dist() {
+  local preset=${1:-}
+  [[ -n $preset ]] || { preset=dist; [[ $(host_os) == Darwin ]] && preset=macos-dist; }
+  [[ $preset == dist || $preset == macos-dist ]] || { echo "lx: dist: preset dist or macos-dist"; exit 2; }
+  test_capi_consumer "$preset"
+  local stage version platform arch
+  stage="$(preset_dir "$preset")/stage"
+  version=$(git -C "$ROOT" describe --tags --exact-match 2>/dev/null \
+    || (. "$ROOT/sync/upstream.env" && echo "$UPSTREAM_VERSION"))
+  version=${version#v}  # tag v0.2.0 (or v0.2.0-1, a later release) names UPSTREAM_VERSION 0.2.0
+  arch=$(uname -m)
+  # dist builds in the Linux image, which has this machine's architecture.
+  case "$preset-$arch" in
+    dist-x86_64) platform=linux-x64 ;;
+    dist-aarch64|dist-arm64) platform=linux-arm64 ;;
+    macos-dist-arm64) platform=macos-arm64 ;;
+    *) echo "lx: dist: no package name for $preset on $arch"; exit 1 ;;
+  esac
+  python3 "$ROOT/tools/prelink/pack.py" "$stage" "$(dirname "$stage")/luxir-lib-c-$version-$platform"
+}
+
 cmd_build() {
   local preset=dev
   [[ $# -gt 0 && $1 != -- ]] && { preset=$1; shift; }
   [[ ${1:-} == -- ]] && shift
-  in_image || run_in_image tools/lx build "$preset" -- "$@"
+  require_native "$preset"
+  native_preset "$preset" || in_image || run_in_image tools/lx build "$preset" -- "$@"
+  in_image || ensure_sources
   local dir log ec=0
   dir=$(preset_dir "$preset")
   log="$ROOT/build/$preset.log"
   mkdir -p "$ROOT/build"
-  if [[ ! -f $dir/build.ninja ]]; then
+  [[ $preset == dist && $(host_os) == Linux ]] && ensure_pic
+  # Reconfigure when the preset's options change (a PIC input rebuilt under a new key).
+  local args; args=$(preset_args "$preset")
+  if [[ ! -f $dir/build.ninja || $(cat "$dir/.lx-preset-args" 2>/dev/null) != "$args" ]]; then
     configure "$preset" > "$log" 2>&1 || { tail -60 "$log"; echo "lx: configure failed (full log: build/$preset.log)"; exit 1; }
+    printf '%s' "$args" >| "$dir/.lx-preset-args"
   fi
   cmake --build "$dir" "$@" >> "$log" 2>&1 || ec=$?
   grep -n "warning:" "$log" | grep -v '^.*upstream/deps/' | head -40 || true
@@ -152,6 +341,7 @@ cmd_test() {
       *) extra+=("$1"); shift ;;
     esac
   done
+  [[ $suite == capi-consumer ]] && { test_capi_consumer "$preset"; return; }
   in_image || run_in_image tools/lx test "$suite" --preset "$preset" ${shard:+--shard "$shard"} -- ${extra[@]+"${extra[@]}"}
   local dir; dir=$(preset_dir "$preset")
   case $suite in
@@ -162,6 +352,10 @@ cmd_test() {
         export GTEST_SHARD_INDEX=$(( ${shard%/*} - 1 )) GTEST_TOTAL_SHARDS=${shard#*/}
       fi
       "$dir/bin/luxir_lib_${suite}_tests" "${GTEST_BRIEF[@]}" ${extra[@]+"${extra[@]}"} ;;
+    capi)
+      # The C suite; `-- NAME` runs the tests whose name contains NAME.
+      cmd_build "$preset" -- --target luxir_lib_capi_tests
+      "$dir/bin/luxir_lib_capi_tests" ${extra[@]+"${extra[@]}"} ;;
     examples)
       cmd_build "$preset" -- --target luxir_lib_examples_tests
       ctest --test-dir "$dir" -L "^examples\$" --output-on-failure ${extra[@]+"${extra[@]}"} ;;
@@ -169,27 +363,73 @@ cmd_test() {
       test_install ;;
     parity)
       cmd_build "$preset" -- --target luxir_lib_parity_tests
+      local picked="" positive=""
+      [[ -n ${GTEST_FILTER:-} || " ${extra[*]+${extra[*]}} " == *" --gtest_filter"* ]] && picked=1
       if [[ -n $shard ]]; then
-        export GTEST_SHARD_INDEX=$(( ${shard%/*} - 1 )) GTEST_TOTAL_SHARDS=${shard#*/}
+        [[ -n $picked ]] && { echo "lx: --shard picks the tests itself: drop the gtest filter" >&2; exit 2; }
+        # A shard is every Nth suite, passed as a filter rather than gtest's GTEST_SHARD_*:
+        # tests that re-exec themselves for one test (upstream's TestProcess) inherit the
+        # environment, and a one-test run sharded again lands in shard 0 only.
+        positive=$("$dir/bin/luxir_test" --gtest_list_tests | awk -v i="${shard%/*}" -v n="${shard#*/}" '
+          /^[A-Za-z0-9_\/]+\.( |$)/ { if (k++ % n == i - 1) { printf "%s%s*", sep, $1; sep = ":" } }')
+        [[ -n $positive ]] || { echo "lx: shard $shard selects no test suite" >&2; exit 2; }
       fi
       # Known timing-flaky upstream tests are filtered out unless the caller picks tests.
-      if [[ -z ${GTEST_FILTER:-} && " ${extra[*]+${extra[*]}} " != *" --gtest_filter"* ]]; then
+      if [[ -z $picked ]]; then
         local flaky
         flaky=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$ROOT/sync/flaky-tests.txt" | paste -sd: -)
-        [[ -n $flaky ]] && export GTEST_FILTER="-$flaky"
+        [[ -n $positive || -n $flaky ]] && export GTEST_FILTER="$positive${flaky:+-$flaky}"
       fi
       "$dir/bin/luxir_test" "${GTEST_BRIEF[@]}" ${extra[@]+"${extra[@]}"} ;;
     all)
-      for s in api golden examples parity install; do
+      for s in api capi golden examples parity install; do
         echo "== $s"; LUXIR_LIB_IN_IMAGE=1 "$ROOT/tools/lx" test "$s" --preset "$preset"
       done ;;
     *) echo "lx: unknown suite '$suite'"; exit 2 ;;
   esac
 }
 
+# The native macOS toolchain upstream's macos-release preset expects
+# (upstream/docs/dev/build-setup.md), with its vcpkg at the manifest's baseline.
+cmd_setup() {
+  if [[ $(host_os) != Darwin ]]; then
+    echo "lx: on Linux every build runs in the dev image; nothing to set up"; return 0
+  fi
+  local root tool rev missing=0
+  root=$(vcpkg_root)
+  for tool in gcc-16 g++-16 cmake ninja; do
+    command -v "$tool" >/dev/null || { echo "lx: $tool missing (brew install gcc cmake ninja pkg-config)"; missing=1; }
+  done
+  rev=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["builtin-baseline"])' "$ROOT/upstream/deps/vcpkg.json")
+  if [[ ! -e $root/.git ]]; then
+    if [[ -w $(dirname "$root") ]]; then
+      echo "lx: no vcpkg at $root; run:"
+      echo "  git clone https://github.com/microsoft/vcpkg.git $root"
+    else
+      echo "lx: no vcpkg at $root. It needs root once; run:"
+      echo "  sudo git clone https://github.com/microsoft/vcpkg.git $root"
+      echo "  sudo chown -R \"\$(id -un):\$(id -gn)\" $root"
+    fi
+    echo "then tools/lx setup again (LX_VCPKG_ROOT picks another clone; default ~/vcpkg, else /opt/vcpkg)."
+    return 1
+  fi
+  if [[ $(git -C "$root" rev-parse HEAD) != "$rev" || ! -x $root/vcpkg ]]; then
+    echo "lx: $root is not bootstrapped at upstream's baseline $rev; run:"
+    echo "  git -C $root fetch && git -C $root checkout --detach $rev && $root/bootstrap-vcpkg.sh -disableMetrics"
+    return 1
+  fi
+  [[ $missing == 0 ]] || return 1
+  # Only the Release install the macos-release preset reads (installed-native-release).
+  mkdir -p "$ROOT/build"
+  echo "lx: installing the macos-dist dependencies (log: build/setup.log)"
+  LUXIR_DEPS_VARIANTS=native-release "$ROOT/upstream/deps/make_deps.sh" "$root" >| "$ROOT/build/setup.log" 2>&1 \
+    || { setup_failure "$ROOT/build/setup.log"; echo "lx: setup failed (full log: build/setup.log)"; return 1; }
+  echo "lx: setup OK"
+}
+
 cmd_check() {
   local d out
-  for d in tools/drift tools/sync; do
+  for d in tools/drift tools/sync tools/prelink tools/pic; do
     compgen -G "$d/test_*.py" >/dev/null || continue
     if ! out=$(python3 -m unittest discover -q -s "$d" 2>&1); then
       echo "$out"; echo "lx: $d unit tests failed"; exit 1
@@ -221,7 +461,11 @@ case $cmd in
   check) cmd_check ;;
   status) cmd_status ;;
   build) cmd_build "$@" ;;
+  setup) cmd_setup ;;
   test) cmd_test "$@" ;;
+  preset) echo "$(upstream_preset "${1:?preset name}") $(preset_args "$1" | paste -sd' ' -)" ;;
+  _consumer) n=$1 src=$2 a=$3 h=$4; consumer_test "$n" "$ROOT/$src" "$ROOT/$a" "$ROOT/$h" ;;
+  dist) cmd_dist "$@" ;;
   shell) if in_image; then exec "${@:-bash}"; else run_in_image "${@:-bash}"; fi ;;
   image) if [[ ${1:-} == pull ]]; then exec "${CONTAINER_ENGINE:-docker}" pull "$(image_ref)"; else image_ref; fi ;;
   sync) cmd_sync "$@" ;;

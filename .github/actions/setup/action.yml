@@ -4,9 +4,15 @@ description: >-
   sync/upstream.env and restores the ccache for one preset. Expects a recursive checkout.
 inputs:
   preset:
-    description: ccache to restore, by tools/lx preset (dev, release, asan, package) or parity
+    description: ccache to restore, by tools/lx preset (dev, release, asan, package, dist) or parity
     required: true
 outputs:
+  ccache-key:
+    description: >-
+      ccache key prefix for this preset: the pin and this runner's CPU features (save under
+      it plus github.sha). Build-time code generators compile with -march=native, which
+      ccache hashes as text, so objects from another CPU could crash with SIGILL here.
+    value: ${{ steps.env.outputs.ccache-key }}
   image-key:
     description: DEV_IMAGE_KEY from sync/upstream.env
     value: ${{ steps.env.outputs.key }}
@@ -25,8 +31,13 @@ runs:
     - name: Read the pin
       id: env
       shell: bash
+      env:
+        PRESET: ${{ inputs.preset }}
       run: |
-        echo "key=$(sed -n 's/^DEV_IMAGE_KEY=//p' sync/upstream.env)" >> "$GITHUB_OUTPUT"
+        key=$(sed -n 's/^DEV_IMAGE_KEY=//p' sync/upstream.env)
+        cpu=$(grep -m1 '^flags' /proc/cpuinfo | sha256sum | cut -c1-12)
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+        echo "ccache-key=ccache-$PRESET-$key-cpu$cpu" >> "$GITHUB_OUTPUT"
         echo "cache-dir=$RUNNER_TEMP/luxir-lib-cache" >> "$GITHUB_OUTPUT"
         echo "LUXIR_LIB_CACHE_DIR=$RUNNER_TEMP/luxir-lib-cache" >> "$GITHUB_ENV"
     - name: Fetch upstream's pinned sources
@@ -36,8 +47,8 @@ runs:
       uses: actions/cache/restore@v4
       with:
         path: ${{ steps.env.outputs.cache-dir }}/ccache
-        key: ccache-${{ inputs.preset }}-${{ steps.env.outputs.key }}-${{ github.sha }}
-        restore-keys: ccache-${{ inputs.preset }}-${{ steps.env.outputs.key }}-
+        key: ${{ steps.env.outputs.ccache-key }}-${{ github.sha }}
+        restore-keys: ${{ steps.env.outputs.ccache-key }}-
     - name: Configure ccache
       shell: bash
       run: |

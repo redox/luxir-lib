@@ -53,6 +53,24 @@ class Tree:
         return check.check_all(self.root)
 
 
+# A ci.yml with one job that saves a cache under the given condition.
+CI_SAVE = """on: pull_request
+defaults:
+  run:
+    shell: bash
+jobs:
+  a:
+    steps:
+      - name: Save ccache
+        if: %s
+        uses: actions/cache/save@v4
+        with:
+          key: k
+      - if: github.event_name == 'push'
+        run: "true"
+"""
+
+
 class CheckTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -235,6 +253,13 @@ esac
         self.t.write("AGENTS.md", "Run `tools/lx test fuzz`.\n")
         self.assertProblem("tools/lx test fuzz")
 
+    def test_suite_dispatched_before_the_case_is_a_choice(self):
+        lx = self.FAKE_LX.replace("cmd_test() {\n  case $suite in",
+                                  "cmd_test() {\n  [[ $suite == capi-consumer ]] && { host; return; }\n  case $suite in")
+        self.t.write("tools/lx", lx)
+        self.t.write("AGENTS.md", "Run `tools/lx test capi-consumer`.\n")
+        self.assertEqual(self.t.problems(), [])
+
     def test_broken_doc_link_fails(self):
         self.t.write("tools/lx", self.FAKE_LX)
         self.t.write("docs/testing.md", "See [arch](architecture.md#layers) and [web](https://x.y).\n")
@@ -265,9 +290,26 @@ esac
         self.assertProblem("sync/coverage.md: no test EngineTest.Gone")
         self.assertProblem("sync/coverage.md: no golden case nope")
 
+    def test_coverage_names_existing_c_tests(self):
+        self.t.write("tests/capi/test_x.c", "LX_TEST(test_open_info) {}\n")
+        self.t.write("sync/coverage.md", "| a | b | exposed | `capi/test_open_info` |\n")
+        self.assertEqual(self.t.problems(), [])
+
+    def test_coverage_naming_missing_c_test_fails(self):
+        self.t.write("sync/coverage.md", "| a | b | exposed | `capi/test_gone` |\n")
+        self.assertProblem("sync/coverage.md: no C test test_gone in tests/capi/")
+
     def test_workflow_without_bash_default_fails(self):
         self.t.write(".github/workflows/x.yml", "on: push\njobs:\n  a:\n    steps:\n      - run: a | tee b\n")
         self.assertProblem(".github/workflows/x.yml: no `defaults: run: shell: bash`")
+
+    def test_ci_cache_saved_only_on_push_fails(self):
+        self.t.write(".github/workflows/ci.yml", CI_SAVE % "always() && github.event_name == 'push'")
+        self.assertProblem(".github/workflows/ci.yml: cache save conditioned on github.event_name")
+
+    def test_ci_cache_saved_on_every_event_passes(self):
+        self.t.write(".github/workflows/ci.yml", CI_SAVE % "always() && steps.build.outcome != 'skipped'")
+        self.assertEqual(self.t.problems(), [])
 
     def test_workflow_with_bash_default_passes(self):
         self.t.write(".github/workflows/x.yml", "on: push\ndefaults:\n  run:\n    shell: bash\njobs: {}\n")
