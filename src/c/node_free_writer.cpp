@@ -1,16 +1,13 @@
 // NodeFreeWriter (node_free_writer.h): IndexWriter on an arena of caller slots only.
 #include "node_free_writer.h"
 
-#include <omp.h>
-
 #include <atomic>
 #include <format>
 #include <memory_resource>
 #include <unistd.h>
 
-#include "internal.h"
+#include "wire.h"
 
-#include "luxir/api/build.h"
 #include "luxir/index/CommitSnapshot.h"
 #include "luxir/index/CommitSnapshotRegistry.h"
 #include "luxir/index/IndexRamBudget.h"
@@ -53,19 +50,8 @@ std::atomic<uint64_t> nextTemp{0};
 
 NodeFreeWriter::NodeFreeWriter(std::string_view schemaJson, uint32_t memoryBudgetMb, const std::string& tempDir,
                                uint32_t threads) {
-  omp_set_num_threads(1);
   luxir::initPlugins(luxir::addConfiguredPlugins);
-  std::pmr::monotonic_buffer_resource mr;
-  auto* def = luxir::api::build::allocMessage<luxir::api::SchemaDef>(mr);
-  std::string error;
-  if (!luxir::api::read_json(*def, luxir::api::build::arenaStr(mr, schemaJson), mr, &error))
-    throw Error{LUXIR_E_INVALID_ARGUMENT, "schema: " + error};
-  std::shared_ptr<luxir::Schema> schema;
-  try {
-    schema = luxir::Schema::fromProto(*def);
-  } catch (const std::exception& e) {
-    throw Error{LUXIR_E_INVALID_ARGUMENT, std::string("schema: ") + e.what()};
-  }
+  auto schema = loadSchema(schemaJson, LUXIR_E_INVALID_ARGUMENT, "schema");
   if (tempDir.empty()) {
     directory = std::make_unique<luxir::RAMDir>();
   } else {
@@ -88,7 +74,7 @@ NodeFreeWriter::NodeFreeWriter(std::string_view schemaJson, uint32_t memoryBudge
 }
 
 NodeFreeWriter::~NodeFreeWriter() {
-  cancelFinish();
+  endFinish();
   arena.execute([&] { writer.reset(); });
   snapshots.reset();
   directory.reset();
@@ -98,8 +84,7 @@ NodeFreeWriter::~NodeFreeWriter() {
   }
 }
 
-void NodeFreeWriter::run(const luxir::api::UpdateRequest& request) {
-  omp_set_num_threads(1);
+void NodeFreeWriter::submit(const luxir::api::UpdateRequest& request) {
   bool submitted = false;
   std::string error;
   int code = LUXIR_E_INTERNAL;
@@ -114,47 +99,32 @@ void NodeFreeWriter::run(const luxir::api::UpdateRequest& request) {
   if (!error.empty()) throw Error{code, error};
 }
 
-void NodeFreeWriter::submit(const luxir::api::UpdateRequest& request) { run(request); }
-
 void NodeFreeWriter::finish() {
   std::pmr::monotonic_buffer_resource mr;
-  auto* request = luxir::api::build::allocMessage<luxir::api::UpdateRequest>(mr);
-  std::string error;
-  std::string_view json = R"({"commit":{"max_segments":1,"build_aux_indexes":["*"]}})";
-  if (!luxir::api::read_json(*request, luxir::api::build::arenaStr(mr, json), mr, &error))
-    throw Error{LUXIR_E_INTERNAL, "commit: " + error};
+  auto* request = parseJson<luxir::api::UpdateRequest>(
+      R"({"commit":{"max_segments":1,"build_aux_indexes":["*"]}})", mr, LUXIR_E_INTERNAL, "commit");
   // The budget bounds what ingestion holds between flushes. The final merge into one
   // segment needs workspace that grows with the index (upstream refuses a merge whose
   // serial workspace exceeds the cap), so it runs uncapped.
   ramBudget->setTotalBytes(0);
   struct End {
     NodeFreeWriter* w;
-    ~End() { w->cancelFinish(); }  // assisting threads return whether finish succeeded or threw
+    ~End() { w->endFinish(); }  // assisting threads return whether finish succeeded or threw
   } end{this};
   // Open the finish to assisting threads from inside the arena: this thread holds a slot
   // before they take theirs, so options->threads - 1 of them can help.
   arena.execute([&] {
-    openFinish();
-    run(*request);
+    advanceFinish(FinishState::RUNNING);
+    submit(*request);
   });
 }
 
-void NodeFreeWriter::openFinish() {
+void NodeFreeWriter::advanceFinish(FinishState to) {
   {
     const std::lock_guard lock(finishMutex);
-    finishOpen = true;
-  }
-  finishStarted.notify_all();
-}
-
-void NodeFreeWriter::cancelFinish() {
-  {
-    const std::lock_guard lock(finishMutex);
-    finishOpen = true;
-    if (!finishEnded) {
-      finishEnded = true;
-      finishDone.release();
-    }
+    if (to <= finishState) return;
+    finishState = to;
+    if (to == FinishState::ENDED) finishDone.release();
   }
   finishStarted.notify_all();
 }
@@ -162,8 +132,8 @@ void NodeFreeWriter::cancelFinish() {
 void NodeFreeWriter::assist() {
   {
     std::unique_lock lock(finishMutex);
-    finishStarted.wait(lock, [&] { return finishOpen; });
-    if (finishEnded) return;
+    finishStarted.wait(lock, [&] { return finishState != FinishState::PENDING; });
+    if (finishState == FinishState::ENDED) return;
   }
   arena.execute([&] {
     oneapi::tbb::task_group_context context;

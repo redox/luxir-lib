@@ -94,12 +94,13 @@ callback ([c-abi.md](c-abi.md) is the consumer's guide). It runs without a `Luxi
 - `query.cpp` parses upstream's JSON query and lowers it once; `search.cpp` creates the
   weight and scorers per segment and collects top-scored or doc-order hits
   (`collectors.cpp`), reading row keys and columns from column storage;
-- every entry point catches every exception into the per-thread error (`internal.h`).
+- every entry point runs in `guard` (`internal.h`): exceptions become the per-thread
+  error, the engine logs to stderr, and OpenMP stays on the calling thread.
 
-`libluxir_c.a` is built by `luxir_lib_prelink` (`cmake/LuxirCArchive.cmake`): the link
-line of `luxir_lib_c` with the engine, every dependency archive and GCC's runtime goes
-through `ld -r`, and every symbol but `luxir_*` becomes local (`tools/prelink`). On Linux
-the inputs are PIC rebuilds of the runtime and dependencies (`tools/pic`), so the archive
+The target `luxir_c_prelinked` (`cmake/LuxirCArchive.cmake`) builds `libluxir_c.a`: the
+link line of `luxir_lib_c` with the engine, every dependency archive and GCC's runtime
+goes through `ld -r`, and every symbol but `luxir_*` becomes local (`tools/prelink`). On
+Linux the inputs are PIC rebuilds of the runtime and dependencies (`tools/pic`), so the archive
 links into shared libraries.
 
 ## Sync

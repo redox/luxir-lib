@@ -63,6 +63,15 @@ TEST_F(CollectionTest, RemoveById) {
   EXPECT_EQ(books.search(R"({"query":"title_t:dune","count_limit":-1})").found, 1);
 }
 
+TEST_F(CollectionTest, RemoveTakesIdsVerbatim) {
+  books.add(R"([{"id":"a\"b\\c\n","title_t":"Dune"},{"id":"a","title_t":"Dune"}])");
+  books.commit();
+  std::vector<std::string> ids{"a\"b\\c\n"};
+  EXPECT_TRUE(books.remove(ids).ok);
+  books.commit();
+  EXPECT_EQ(books.search(R"({"query":"title_t:dune","count_limit":-1})").found, 1);
+}
+
 TEST_F(CollectionTest, GetById) {
   addDune();
   std::vector<std::string> ids{"b3"};

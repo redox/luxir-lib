@@ -137,8 +137,6 @@ add_custom_command(OUTPUT "${_archive}"
 add_custom_target(luxir_lib_package ALL DEPENDS "${_archive}")
 
 # Config and version files.
-file(STRINGS "${LUXIR_LIB_ROOT}/sync/upstream.env" _ver REGEX "^UPSTREAM_VERSION=")
-string(REGEX REPLACE "^UPSTREAM_VERSION=" "" LUXIR_LIB_VERSION "${_ver}")
 set(LUXIR_LIB_FIND_DEPENDENCIES "${_find_deps}")
 list(JOIN _links ";" LUXIR_LIB_INTERFACE_LINK_LIBRARIES)
 list(JOIN _link_options ";" LUXIR_LIB_INTERFACE_LINK_OPTIONS)

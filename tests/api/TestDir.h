@@ -1,4 +1,4 @@
-// A fresh temporary directory, removed on destruction. Public-API tests only.
+// A fresh temporary directory, removed on destruction.
 #pragma once
 
 #include <unistd.h>

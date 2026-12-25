@@ -1,5 +1,15 @@
 # Helpers for using upstream's targets unmodified. See cmake/LuxirLibHook.cmake.
 
+# luxir_lib_read_pin(<key> <outvar>): the value of UPSTREAM_<key> in sync/upstream.env.
+# A pin move reconfigures: luxir_version() and the package versions come from it.
+function(luxir_lib_read_pin key outvar)
+  set(_env "${LUXIR_LIB_ROOT}/sync/upstream.env")
+  file(STRINGS "${_env}" _line REGEX "^UPSTREAM_${key}=")
+  string(REGEX REPLACE "^UPSTREAM_${key}=" "" _value "${_line}")
+  set(${outvar} "${_value}" PARENT_SCOPE)
+  set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_env}")
+endfunction()
+
 # luxir_lib_read_exclusions(<file> <outvar>): entries of a sync/exclude-*.txt file
 # (path relative to upstream/, before the '#'), as a list.
 function(luxir_lib_read_exclusions file outvar)
@@ -51,48 +61,45 @@ function(luxir_lib_carve target exclusion_file)
   message(STATUS "luxir-lib: carved ${_removed} excluded sources out of ${target}")
 endfunction()
 
-# luxir_lib_exclude_upstream_from_all(<dir>): EXCLUDE_FROM_ALL on every target
-# defined in <dir> and its subdirectories. Our targets pull in what they need.
-function(luxir_lib_exclude_upstream_from_all dir)
-  get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
-  foreach(_t IN LISTS _targets)
+# luxir_lib_all_targets(<dir> <outvar>): every target defined in <dir> and its
+# subdirectories.
+function(luxir_lib_all_targets dir outvar)
+  get_property(_out DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+  get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+  foreach(_d IN LISTS _subdirs)
+    luxir_lib_all_targets("${_d}" _nested)
+    list(APPEND _out ${_nested})
+  endforeach()
+  set(${outvar} "${_out}" PARENT_SCOPE)
+endfunction()
+
+# luxir_lib_exclude_from_all(<targets...>): our targets pull in what they need.
+function(luxir_lib_exclude_from_all)
+  foreach(_t IN LISTS ARGN)
     get_target_property(_type ${_t} TYPE)
     if(NOT _type STREQUAL "INTERFACE_LIBRARY")
       set_property(TARGET ${_t} PROPERTY EXCLUDE_FROM_ALL TRUE)
     endif()
   endforeach()
-  get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
-  foreach(_d IN LISTS _subdirs)
-    luxir_lib_exclude_upstream_from_all("${_d}")
-  endforeach()
 endfunction()
 
-# luxir_lib_strip_native_march(<dir>): upstream compiles build-time tools with
+# luxir_lib_strip_native_march(<targets...>): upstream compiles build-time tools with
 # -march=native (luxir_runs_during_build). Under Docker on Apple silicon, GCC's
 # native detection names extensions the image's assembler does not know, so those
 # compiles fail. When a probe compile with -march=native fails, drop the flag from
 # every target's COMPILE_OPTIONS (the tools then use the tree-wide CPU target).
-function(luxir_lib_strip_native_march dir)
+function(luxir_lib_strip_native_march)
   include(CheckCXXCompilerFlag)
   check_cxx_compiler_flag(-march=native LUXIR_LIB_MARCH_NATIVE_WORKS)
   if(LUXIR_LIB_MARCH_NATIVE_WORKS)
     return()
   endif()
   message(STATUS "luxir-lib: -march=native does not assemble here; using the tree-wide CPU target for build tools")
-  _luxir_lib_strip_native_march_in("${dir}")
-endfunction()
-
-function(_luxir_lib_strip_native_march_in dir)
-  get_property(_targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
-  foreach(_t IN LISTS _targets)
+  foreach(_t IN LISTS ARGN)
     get_target_property(_opts ${_t} COMPILE_OPTIONS)
     if(_opts)
       list(REMOVE_ITEM _opts -march=native)
       set_property(TARGET ${_t} PROPERTY COMPILE_OPTIONS "${_opts}")
     endif()
-  endforeach()
-  get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
-  foreach(_d IN LISTS _subdirs)
-    _luxir_lib_strip_native_march_in("${_d}")
   endforeach()
 endfunction()

@@ -3,7 +3,7 @@
 `include/luxir_lib/luxir.h` builds one immutable index file from Arrow batches, opens it
 through a read callback, and searches or counts it with upstream's JSON query format, on
 the caller's thread. `libluxir_c.a` carries the engine, its dependencies and its GCC 16
-C++ runtime with every symbol but the header's 17 functions local, so C, C++ (clang or
+C++ runtime with every symbol but the header's functions local, so C, C++ (clang or
 GCC, libc++ or libstdc++) and Rust hosts link it without meeting the engine's C++.
 
 ## Getting a release

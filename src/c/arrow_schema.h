@@ -5,7 +5,7 @@
 #include <string>
 #include <string_view>
 
-#include "arrow.h"
+#include <luxir_lib/luxir.h>
 
 namespace luxir_c {
 

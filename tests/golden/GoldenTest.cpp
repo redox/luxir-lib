@@ -122,12 +122,22 @@ std::optional<double> asNumber(const Json& v) {
   return std::nullopt;
 }
 
-// First JSON pointer at which `a` and `b` differ, or nullopt when equal. Numbers
+struct Diff {
+  std::string path;              // JSON pointer
+  std::string expected, actual;  // compact JSON, or "(absent)"
+};
+
+// The first place a and b (nullptr: absent) differ, or nullopt when equal. Numbers
 // compare by value (1 == 1.0); object keys are compared as sets.
-std::optional<std::string> firstDiff(const Json& a, const Json& b, const std::string& path) {
+std::optional<Diff> firstDiff(const Json* pa, const Json* pb, const std::string& path) {
+  auto here = [&] {
+    return Diff{path, pa ? renderCompact(*pa) : "(absent)", pb ? renderCompact(*pb) : "(absent)"};
+  };
+  if (pa == nullptr || pb == nullptr) return here();
+  const Json &a = *pa, &b = *pb;
   auto na = asNumber(a), nb = asNumber(b);
-  if (na && nb) return *na == *nb ? std::nullopt : std::optional(path);
-  if (a.data.index() != b.data.index()) return path;
+  if (na && nb) return *na == *nb ? std::nullopt : std::optional(here());
+  if (a.data.index() != b.data.index()) return here();
   if (a.is_object()) {
     const auto& oa = a.get_object();
     const auto& ob = b.get_object();
@@ -137,41 +147,24 @@ std::optional<std::string> firstDiff(const Json& a, const Json& b, const std::st
     std::sort(keys.begin(), keys.end());
     keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
     for (const auto& k : keys) {
-      std::string child = path + "/" + escapeToken(k);
       auto ia = oa.find(k), ib = ob.find(k);
-      if (ia == oa.end() || ib == ob.end()) return child;
-      if (auto d = firstDiff(ia->second, ib->second, child)) return d;
+      if (auto d = firstDiff(ia == oa.end() ? nullptr : &ia->second, ib == ob.end() ? nullptr : &ib->second,
+                             path + "/" + escapeToken(k)))
+        return d;
     }
     return std::nullopt;
   }
   if (a.is_array()) {
     const auto& aa = a.get_array();
     const auto& ab = b.get_array();
-    for (size_t i = 0; i < std::min(aa.size(), ab.size()); i++) {
-      if (auto d = firstDiff(aa[i], ab[i], path + "/" + std::to_string(i))) return d;
+    for (size_t i = 0; i < std::max(aa.size(), ab.size()); i++) {
+      if (auto d = firstDiff(i < aa.size() ? &aa[i] : nullptr, i < ab.size() ? &ab[i] : nullptr,
+                             path + "/" + std::to_string(i)))
+        return d;
     }
-    if (aa.size() != ab.size()) return path + "/" + std::to_string(std::min(aa.size(), ab.size()));
     return std::nullopt;
   }
-  return renderCompact(a) == renderCompact(b) ? std::nullopt : std::optional(path);
-}
-
-std::string describeAt(const Json& root, const std::string& ptr) {
-  const Json* v = &root;
-  for (const auto& tok : pointerTokens(ptr)) {
-    if (v->is_object()) {
-      auto it = v->get_object().find(tok);
-      if (it == v->get_object().end()) return "(absent)";
-      v = &it->second;
-    } else if (v->is_array()) {
-      size_t idx = std::stoul(tok);
-      if (idx >= v->get_array().size()) return "(absent)";
-      v = &v->get_array()[idx];
-    } else {
-      return "(absent)";
-    }
-  }
-  return renderCompact(*v);
+  return renderCompact(a) == renderCompact(b) ? std::nullopt : std::optional(here());
 }
 
 class GoldenCase : public testing::Test {
@@ -214,9 +207,9 @@ public:
     ASSERT_TRUE(fs::exists(expectedPath))
       << expectedPath << " is missing; run with LUXIR_LIB_GOLDEN_UPDATE=1 to create it, then review it";
     Json expected = parse(readFile(expectedPath), "expected.json");
-    if (auto diff = firstDiff(expected, actual, "")) {
-      FAIL() << "golden mismatch in " << dir_.filename().string() << " at " << (diff->empty() ? "/" : *diff)
-             << "\n  expected: " << describeAt(expected, *diff) << "\n  actual:   " << describeAt(actual, *diff)
+    if (auto diff = firstDiff(&expected, &actual, "")) {
+      FAIL() << "golden mismatch in " << dir_.filename().string() << " at " << (diff->path.empty() ? "/" : diff->path)
+             << "\n  expected: " << diff->expected << "\n  actual:   " << diff->actual
              << "\nfull actual response (ignored keys removed):\n"
              << render(actual)
              << "\nIf the change is intended: LUXIR_LIB_GOLDEN_UPDATE=1 tools/lx test golden, then review the diff.";
